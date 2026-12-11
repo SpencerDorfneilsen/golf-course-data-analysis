@@ -2,34 +2,31 @@
 # -----------------------------------------------------------------------------
 # The "brain" behind the golf hole simulator (app.R uses these functions).
 #
-# Big idea: EXPECTED STROKES
-#   From any spot on a golf course, a typical tour pro needs some average
-#   number of strokes to finish the hole. For example, from 150 yards in the
-#   fairway it's about 2.9 strokes; from 150 yards in the rough it's more,
-#   because the rough makes the next shot harder.
+# How a simulated hole is played:
+#   1. TEE SHOT with the club you pick (Driver or 3 wood). It lands somewhere
+#      random, based on that club's average distance and scatter.
+#   2. APPROACH SHOTS: from wherever the ball is, aim at the pin. The farther
+#      away you are, the bigger the miss (a 180-yard shot scatters more than
+#      a 130-yard shot). Rough, bunkers and trees make misses bigger still.
+#      Keep hitting until the ball is on/near the green.
+#   3. SHORT GAME: once the ball is on the green or within 40 yards, we stop
+#      simulating and use EXPECTED STROKES (tour averages) to finish.
 #
-#   So to judge a tee shot, we ask: "Where did the ball end up, and how many
-#   strokes does it usually take to finish from there?"
-#
-#   Expected score for the hole = 1 (the tee shot) + expected strokes from
-#   where the ball landed (+ any penalty strokes).
-#
-# To compare Driver vs 3 wood, we "hit" hundreds of pretend tee shots with
-# each club (each one scattered randomly, like real shots) and average the
-# expected scores. This is called a MONTE CARLO SIMULATION.
+# Do this a thousand times per club and average the scores: a MONTE CARLO
+# SIMULATION.
 #
 # Coordinates (all in yards):
-#   x = distance down the hole from the tee (tee is at x = 0)
+#   x = distance down the hole from the tee (tee at x = 0)
 #   y = side to side (positive = golfer's LEFT, negative = golfer's RIGHT)
 # -----------------------------------------------------------------------------
 
 
-# 1. Baseline expected strokes -------------------------------------------------
+# 1. Expected strokes (tour-average baselines) --------------------------------
 # Approximate tour-pro averages, in the spirit of the published PGA Tour
-# "strokes gained" baselines (Mark Broadie's research). They're rounded
-# estimates, good enough for learning and comparing, not official numbers.
+# "strokes gained" baselines (Mark Broadie's research). Rounded estimates,
+# good for learning and comparing, not official numbers.
 
-# From the FAIRWAY: distance to the hole in yards -> expected strokes to finish.
+# From the FAIRWAY: yards to the hole -> expected strokes to finish.
 fairway_baseline <- data.frame(
   yards   = c(10,   20,   40,   60,   80,   100,  120,  140,  160,  180,
               200,  220,  240,  260,  300,  350,  400,  450),
@@ -37,7 +34,7 @@ fairway_baseline <- data.frame(
               3.19, 3.32, 3.45, 3.58, 3.75, 3.90, 4.00, 4.15)
 )
 
-# On the GREEN: distance to the hole in FEET -> expected putts.
+# On the GREEN: feet to the hole -> expected putts.
 green_baseline <- data.frame(
   feet    = c(1,    2,    3,    4,    5,    6,    8,    10,   15,   20,
               30,   40,   50,   60,   90),
@@ -46,8 +43,7 @@ green_baseline <- data.frame(
 )
 
 # approx() draws straight lines between the table's points, so we get a value
-# for ANY distance (e.g. 150 yards sits halfway between 140 and 160).
-# rule = 2 means "beyond the table's ends, use the end value".
+# for ANY distance. rule = 2 means "beyond the ends, use the end value".
 fairway_strokes <- function(yards) {
   approx(fairway_baseline$yards, fairway_baseline$strokes, xout = yards, rule = 2)$y
 }
@@ -55,67 +51,152 @@ putts_expected <- function(feet) {
   approx(green_baseline$feet, green_baseline$strokes, xout = feet, rule = 2)$y
 }
 
+# Extra strokes, compared with the fairway, for finishing from other lies.
+# Used for the short game (and the quick colour map).
+lie_penalty <- c(tee = 0, fairway = 0, fringe = 0, rough = 0.25,
+                 bunker = 0.35, trees = 0.60)
 
-# 2. The hole ------------------------------------------------------------------
-# A made-up par 4 of about 425 yards that bends slightly right, with a bunker
-# on the left where long drives land, a pond on the right, and a bunker
-# beside the green.
+SHORT_GAME_YARDS <- 40   # inside this, we use expected strokes to finish
 
-# Helper: an ellipse (oval) or circle as a set of points.
-make_ellipse <- function(cx, cy, rx, ry, n = 60) {
-  angle <- seq(0, 2 * pi, length.out = n)
-  data.frame(x = cx + rx * cos(angle), y = cy + ry * sin(angle))
+
+# 2. Drawing shapes -----------------------------------------------------------
+
+# A wobbly oval ("blob"): real greens, bunkers and ponds aren't perfect
+# circles. wobble adds bumps; stretch makes it longer one way; angle turns it.
+make_blob <- function(cx, cy, r, stretch = c(1, 1), wobble = c(0.10, 0.06),
+                      phase = c(0.5, 1.7), angle = 0, n = 90) {
+  t  <- seq(0, 2 * pi, length.out = n + 1)[-1]
+  rr <- r * (1 + wobble[1] * sin(2 * t + phase[1]) + wobble[2] * sin(3 * t + phase[2]))
+  px <- rr * cos(t) * stretch[1]
+  py <- rr * sin(t) * stretch[2]
+  data.frame(x = cx + px * cos(angle) - py * sin(angle),
+             y = cy + px * sin(angle) + py * cos(angle))
 }
 
-# Helper: a fairway that follows a curving centre line.
-make_fairway <- function(x_start, x_end, half_width, bend_start, bend_amount) {
-  x <- seq(x_start, x_end, length.out = 40)
-  centre <- ifelse(x < bend_start, 0,
-                   -bend_amount * (x - bend_start) / (x_end - bend_start))
-  data.frame(
-    x = c(x, rev(x)),
-    y = c(centre + half_width, rev(centre - half_width))
+# A fairway that follows a curving centre line, gets wider and narrower,
+# and has rounded ends.
+make_fairway <- function(x_start, x_end, centre_fn, width_fn, n = 80) {
+  x <- seq(x_start, x_end, length.out = n)
+  end_round <- sqrt(pmin(1, (x - x_start) / 15, (x_end - x) / 15))
+  half <- width_fn(x) * end_round
+  data.frame(x = c(x, rev(x)),
+             y = c(centre_fn(x) + half, rev(centre_fn(x) - half)))
+}
+
+# A line of trees: circles centred along a path (no randomness, so the hole
+# looks the same every time).
+make_tree_line <- function(xs, y_fn) {
+  data.frame(x = xs, y = y_fn(xs), r = 5 + 2 * sin(xs * 0.91)^2)
+}
+
+# Puts all the pieces into one "hole" object.
+build_hole <- function(name, par, pin, centre_fn, shapes, trees, bounds,
+                       green_centre) {
+  tee <- c(x = 0, y = 0)
+  hole <- list(
+    name      = name,
+    par       = par,
+    tee       = tee,
+    pin       = pin,
+    centre_fn = centre_fn,           # middle of the hole, used for water drops
+    shapes    = shapes,
+    trees     = trees,
+    bounds    = bounds,
+    # If a ball is inside two shapes, the earlier type in this list wins.
+    priority  = c("water", "green", "fringe", "bunker", "trees", "tee", "fairway"),
+    yards     = round(sqrt(sum((pin - tee)^2)))
   )
+  # Yardage markers: 100 (red), 150 (white), 200 (blue) yards from the green.
+  hole$markers <- data.frame(
+    yards = c(100, 150, 200),
+    x     = green_centre[1] - c(100, 150, 200),
+    colour = c("#d32f2f", "#ffffff", "#1565c0")
+  )
+  hole$markers$y <- centre_fn(hole$markers$x)
+  hole$raster <- hole_raster(hole)   # the picture, made once
+  hole
 }
 
-make_hole <- function() {
-  # Each shape gets an id and a type. The ORDER of `priority` matters: if a
-  # ball is inside two shapes, the earlier type wins (water beats rough, etc.).
+shape <- function(id, type, df) cbind(id = id, type = type, df)
+
+
+# 3. The holes ----------------------------------------------------------------
+
+# Hole 1: a 440-yard par 4 that bends right around a pond.
+make_hole_pond <- function() {
+  centre <- function(x) ifelse(x < 240, 0, -(x - 240)^2 / 1100)
+  green_c <- c(432, -34)
+
   shapes <- rbind(
-    cbind(id = "fairway",         type = "fairway",
-          make_fairway(210, 395, half_width = 17, bend_start = 260, bend_amount = 12)),
-    cbind(id = "green",           type = "green",
-          make_ellipse(420, -14, 14, 14)),
-    cbind(id = "fairway_bunker",  type = "bunker",
-          make_ellipse(285, 22, 14, 7)),
-    cbind(id = "greenside_bunker", type = "bunker",
-          make_ellipse(410, 6, 9, 6)),
-    cbind(id = "pond",            type = "water",
-          data.frame(x = c(250, 320, 320, 250), y = c(-28, -28, -70, -70)))
+    shape("tee", "tee", data.frame(x = c(-7, 7, 7, -7), y = c(-5, -5, 5, 5))),
+    shape("fairway", "fairway",
+          make_fairway(215, 410, centre, function(x) 16 + 3 * sin(x / 35))),
+    shape("fringe", "fringe",
+          make_blob(green_c[1], green_c[2], 17.5, stretch = c(1.15, 1), angle = -0.5)),
+    shape("green", "green",
+          make_blob(green_c[1], green_c[2], 15, stretch = c(1.15, 1), angle = -0.5)),
+    shape("fw_bunker", "bunker",
+          make_blob(292, 25, 7, stretch = c(2, 1), phase = c(1, 2.5))),
+    shape("front_bunker", "bunker",
+          make_blob(414, -14, 5, stretch = c(1.6, 1), angle = -0.6)),
+    shape("back_bunker", "bunker",
+          make_blob(452, -50, 5, stretch = c(1.5, 1), angle = 0.8)),
+    shape("pond", "water",
+          make_blob(300, -50, 18, stretch = c(1.8, 1), wobble = c(0.12, 0.08)))
   )
 
-  list(
-    name     = "Demo par 4",
-    par      = 4,
-    tee      = c(x = 0, y = 0),
-    pin      = c(x = 424, y = -16),
-    shapes   = shapes,
-    priority = c("water", "green", "bunker", "fairway"),
-    # Anything inside these bounds that isn't another shape is rough.
-    # Outside them is out of bounds (OB).
-    bounds   = list(x = c(-10, 460), y = c(-75, 55)),
-    # Where you drop after going in the water: just outside the pond,
-    # on the fairway side (same distance down the hole).
-    water_drop_y = -27
+  trees <- rbind(
+    make_tree_line(seq(60, 470, by = 13), function(x) 44 + 5 * sin(x / 17)),
+    make_tree_line(c(seq(60, 250, by = 13), seq(345, 470, by = 13)),
+                   function(x) pmax(centre(x) - 38 - 3 * sin(x / 11), -78))
   )
+
+  build_hole("Hole 1: The Pond", par = 4, pin = c(x = 437, y = -30),
+             centre_fn = centre, shapes = shapes, trees = trees,
+             bounds = list(x = c(-15, 480), y = c(-85, 62)),
+             green_centre = green_c)
+}
+
+# Hole 2: a 390-yard par 4 lined with trees, with cross bunkers right where
+# long drives land.
+make_hole_bunkers <- function() {
+  centre <- function(x) ifelse(x < 200, 0, (x - 200)^2 / 2500)
+  green_c <- c(382, 14)
+
+  shapes <- rbind(
+    shape("tee", "tee", data.frame(x = c(-7, 7, 7, -7), y = c(-5, -5, 5, 5))),
+    shape("fairway", "fairway",
+          make_fairway(190, 362, centre, function(x) 15 + 2 * sin(x / 30))),
+    shape("fringe", "fringe",
+          make_blob(green_c[1], green_c[2], 15.5, stretch = c(1, 1.1), phase = c(2, 0.3))),
+    shape("green", "green",
+          make_blob(green_c[1], green_c[2], 13, stretch = c(1, 1.1), phase = c(2, 0.3))),
+    shape("cross_bunker_1", "bunker",
+          make_blob(282, -3, 5, stretch = c(1.4, 1.3), phase = c(0.2, 1))),
+    shape("cross_bunker_2", "bunker",
+          make_blob(300, 10, 5, stretch = c(1.4, 1.2), phase = c(2.2, 0.4))),
+    shape("left_greenside", "bunker",
+          make_blob(374, 33, 5, stretch = c(1.7, 1), angle = 0.4)),
+    shape("right_greenside", "bunker",
+          make_blob(372, -4, 5, stretch = c(1.7, 1), angle = -0.4))
+  )
+
+  trees <- rbind(
+    make_tree_line(seq(40, 410, by = 12), function(x) centre(x) + 33 + 3 * sin(x / 13)),
+    make_tree_line(seq(40, 410, by = 12), function(x) centre(x) - 31 - 3 * sin(x / 9))
+  )
+
+  build_hole("Hole 2: The Bunkers", par = 4, pin = c(x = 386, y = 17),
+             centre_fn = centre, shapes = shapes, trees = trees,
+             bounds = list(x = c(-15, 415), y = c(-48, 68)),
+             green_centre = green_c)
 }
 
 
-# 3. Which surface is a ball on? ------------------------------------------------
+# 4. Which surface is a ball on? ----------------------------------------------
 
-# Is each point (px, py) inside the polygon? Uses the "ray casting" trick:
-# draw a line from the point out to the right and count how many polygon
-# edges it crosses. An odd number of crossings means the point is inside.
+# Is each point (px, py) inside the polygon? "Ray casting": draw a line from
+# the point to the right and count polygon edges it crosses. Odd = inside.
 point_in_polygon <- function(px, py, poly_x, poly_y) {
   n <- length(poly_x)
   inside <- rep(FALSE, length(px))
@@ -129,14 +210,28 @@ point_in_polygon <- function(px, py, poly_x, poly_y) {
   inside
 }
 
-# Returns "fairway", "rough", "bunker", "water", "green" or "OB" for each ball.
+in_trees <- function(x, y, trees) {
+  hit <- rep(FALSE, length(x))
+  for (i in seq_len(nrow(trees))) {
+    hit <- hit | ((x - trees$x[i])^2 + (y - trees$y[i])^2 <= trees$r[i]^2)
+  }
+  hit
+}
+
+# Returns the lie for each ball: "tee", "fairway", "rough", "fringe", "green",
+# "bunker", "trees", "water" or "OB" (out of bounds).
 classify_lie <- function(x, y, hole) {
   lie <- rep("rough", length(x))
   decided <- rep(FALSE, length(x))
 
   for (surface in hole$priority) {
-    ids <- unique(hole$shapes$id[hole$shapes$type == surface])
-    for (shape_id in ids) {
+    if (surface == "trees") {
+      hit <- !decided & in_trees(x, y, hole$trees)
+      lie[hit] <- "trees"
+      decided <- decided | hit
+      next
+    }
+    for (shape_id in unique(hole$shapes$id[hole$shapes$type == surface])) {
       s <- hole$shapes[hole$shapes$id == shape_id, ]
       hit <- !decided & point_in_polygon(x, y, s$x, s$y)
       lie[hit] <- surface
@@ -150,70 +245,219 @@ classify_lie <- function(x, y, hole) {
   lie
 }
 
-
-# 4. Expected strokes to finish from a spot ------------------------------------
-# rough_penalty and sand_penalty are the EXTRA strokes those lies cost
-# compared with the fairway. The app lets you change them with sliders.
-
-strokes_to_finish <- function(x, y, lie, hole,
-                              rough_penalty = 0.25, sand_penalty = 0.35) {
-  yards_to_pin <- sqrt((x - hole$pin["x"])^2 + (y - hole$pin["y"])^2)
-
-  # Water: 1 penalty stroke, then play from the drop spot in the rough.
-  drop_yards <- sqrt((x - hole$pin["x"])^2 + (hole$water_drop_y - hole$pin["y"])^2)
-
-  # Out of bounds: "stroke and distance" = 1 penalty stroke, then hit again
-  # from the tee.
-  tee_yards <- sqrt((hole$tee["x"] - hole$pin["x"])^2 + (hole$tee["y"] - hole$pin["y"])^2)
-
-  strokes <- ifelse(lie == "green",   putts_expected(yards_to_pin * 3),  # yards -> feet
-             ifelse(lie == "fairway", fairway_strokes(yards_to_pin),
-             ifelse(lie == "rough",   fairway_strokes(yards_to_pin) + rough_penalty,
-             ifelse(lie == "bunker",  fairway_strokes(yards_to_pin) + sand_penalty,
-             ifelse(lie == "water",   1 + fairway_strokes(drop_yards) + rough_penalty,
-             ifelse(lie == "OB",      1 + fairway_strokes(tee_yards),
-                    NA))))))
-  unname(strokes)
+yards_to_pin <- function(x, y, hole) {
+  sqrt((x - hole$pin["x"])^2 + (y - hole$pin["y"])^2)
 }
 
 
-# 5. Hitting pretend tee shots ------------------------------------------------
-# A club is described by its average total distance and how much it scatters:
-#   sd_distance = how much shots vary in length (yards)
-#   sd_side     = how much shots vary left/right (yards)
-# "sd" is standard deviation: about 2 in 3 shots land within 1 sd of the
-# average, and about 95% within 2 sd.
+# 5. Expected strokes to finish (short game and the colour map) ---------------
 
-simulate_tee_shots <- function(club_name, distance, sd_distance, sd_side,
-                               hole, n = 500, aim = 0,
-                               rough_penalty = 0.25, sand_penalty = 0.35) {
-  x <- rnorm(n, mean = distance, sd = sd_distance)  # random distances
-  y <- rnorm(n, mean = aim,      sd = sd_side)      # random left/right misses
+strokes_to_finish <- function(x, y, lie, hole) {
+  d <- unname(yards_to_pin(x, y, hole))
+  out <- rep(NA_real_, length(x))
+
+  on_green <- lie == "green"
+  out[on_green] <- putts_expected(d[on_green] * 3)               # yards -> feet
+  fringe <- lie == "fringe"
+  out[fringe] <- putts_expected(d[fringe] * 3) + 0.08             # a bit harder than a putt
+  other <- lie %in% c("tee", "fairway", "rough", "bunker", "trees")
+  out[other] <- fairway_strokes(d[other]) + lie_penalty[lie[other]]
+
+  # Only for the colour map: water and OB spots.
+  wet <- lie == "water"
+  out[wet] <- 1 + fairway_strokes(d[wet]) + lie_penalty[["rough"]]
+  ob <- lie == "OB"
+  out[ob] <- 1 + fairway_strokes(hole$yards)
+  out
+}
+
+
+# 6. Hitting shots ------------------------------------------------------------
+
+# How far you can hit from each lie (yards). From trees you have to punch out.
+max_reach <- c(tee = 260, fairway = 260, rough = 230, bunker = 190, trees = 140)
+
+# Settings you can change in the app.
+default_params <- list(
+  # Misses are about 4.5% of the shot's length (1 standard deviation).
+  # Calibrated so a simulated approach from the fairway averages about the
+  # same as the tour baseline: e.g. 130 yds -> 2.90 (baseline 2.88),
+  # 176 yds -> 3.05 (baseline 3.06).
+  approach_scatter = 0.045,
+  rough_mult  = 1.6,        # from the rough, misses are this many times bigger
+  bunker_mult = 2.0,        # same for fairway bunkers
+  trees_mult  = 2.5         # same for punching out of trees
+)
+
+scatter_multiplier <- function(lie, p) {
+  ifelse(lie == "rough", p$rough_mult,
+  ifelse(lie == "bunker", p$bunker_mult,
+  ifelse(lie == "trees", p$trees_mult, 1)))
+}
+
+# One shot aimed at the pin from each ball's position. If the pin is too far
+# to reach from that lie, the ball goes as far as it can toward the pin.
+hit_toward_pin <- function(x, y, lie, hole, p) {
+  n  <- length(x)
+  dx <- hole$pin["x"] - x
+  dy <- hole$pin["y"] - y
+  d  <- sqrt(dx^2 + dy^2)
+  planned <- pmin(d, max_reach[lie])
+
+  # Standard deviation of the miss grows with the length of the shot.
+  sd <- p$approach_scatter * planned * scatter_multiplier(lie, p)
+  along <- planned + rnorm(n, 0, sd * 1.3)   # long/short misses are a bit bigger
+  side  <- rnorm(n, 0, sd)                    # left/right misses
+
+  ux <- dx / d   # unit vector pointing at the pin
+  uy <- dy / d
+  list(x = unname(x + ux * along - uy * side),
+       y = unname(y + uy * along + ux * side))
+}
+
+# After going in the water: one penalty stroke, then drop at the nearest dry
+# spot, moving sideways toward the middle of the hole.
+drop_from_water <- function(x, y, hole) {
+  target <- hole$centre_fn(x)
+  dirn <- sign(target - y)
+  dirn[dirn == 0] <- 1
+  new_y <- y
+  wet <- rep(TRUE, length(x))
+  for (k in 1:120) {
+    cand <- y + dirn * k
+    still_wet <- classify_lie(x, cand, hole) == "water"
+    found <- wet & !still_wet
+    new_y[found] <- cand[found] + dirn[found] * 1   # one extra yard clear
+    wet <- wet & still_wet
+    if (!any(wet)) break
+  }
+  new_y[wet] <- target[wet]
+  new_y
+}
+
+# Play every ball from where it is until it's on/near the green.
+# Returns the finished state for every ball.
+play_out <- function(x, y, lie, strokes, hole, p, track = 0, max_shots = 6) {
+  n <- length(x)
+  first_green_strokes <- rep(NA_real_, n)
+  proximity_ft <- rep(NA_real_, n)
+  path <- list()
+
+  # Balls already on the green (e.g. a drive on a short hole).
+  g <- lie == "green"
+  first_green_strokes[g] <- strokes[g]
+  proximity_ft[g] <- yards_to_pin(x[g], y[g], hole) * 3
+
+  for (shot in seq_len(max_shots)) {
+    far <- yards_to_pin(x, y, hole) > SHORT_GAME_YARDS
+    active <- which(!(lie %in% c("green", "fringe")) & far)
+    if (length(active) == 0) break
+
+    start_x <- x[active]; start_y <- y[active]; start_lie <- lie[active]
+    new <- hit_toward_pin(start_x, start_y, start_lie, hole, p)
+    new_lie <- classify_lie(new$x, new$y, hole)
+    strokes[active] <- strokes[active] + 1
+
+    # Out of bounds: penalty stroke, play again from the same spot.
+    ob <- new_lie == "OB"
+    strokes[active[ob]] <- strokes[active[ob]] + 1
+    new$x[ob] <- start_x[ob]; new$y[ob] <- start_y[ob]; new_lie[ob] <- start_lie[ob]
+
+    # Water: penalty stroke, drop beside the water.
+    wet <- new_lie == "water"
+    if (any(wet)) {
+      strokes[active[wet]] <- strokes[active[wet]] + 1
+      new$y[wet] <- drop_from_water(new$x[wet], new$y[wet], hole)
+      new_lie[wet] <- classify_lie(new$x[wet], new$y[wet], hole)
+    }
+
+    x[active] <- new$x; y[active] <- new$y; lie[active] <- new_lie
+
+    # First time reaching the green: remember strokes taken and how close.
+    reached <- active[new_lie == "green" & is.na(first_green_strokes[active])]
+    first_green_strokes[reached] <- strokes[reached]
+    proximity_ft[reached] <- yards_to_pin(x[reached], y[reached], hole) * 3
+
+    tracked <- active[active <= track]
+    if (length(tracked) > 0) {
+      path[[length(path) + 1]] <- data.frame(ball = tracked, x = x[tracked], y = y[tracked])
+    }
+  }
+
+  list(x = x, y = y, lie = lie,
+       score = strokes + strokes_to_finish(x, y, lie, hole),
+       first_green_strokes = first_green_strokes,
+       proximity_ft = proximity_ft,
+       path = do.call(rbind, path))
+}
+
+# The full hole for one club: tee shot, then play_out().
+simulate_hole <- function(club_name, distance, sd_distance, sd_side, hole,
+                          n = 1000, aim = 0, p = default_params, track = 25) {
+  # Tee shot.
+  x <- rnorm(n, hole$tee["x"] + distance, sd_distance)
+  y <- rnorm(n, hole$tee["y"] + aim, sd_side)
   lie <- classify_lie(x, y, hole)
+  strokes <- rep(1, n)
 
-  data.frame(
+  # Out of bounds off the tee: penalty stroke and hit again (up to 3 tries).
+  for (attempt in 1:3) {
+    ob <- which(lie == "OB")
+    if (length(ob) == 0) break
+    strokes[ob] <- strokes[ob] + 2   # 1 penalty + the new tee shot
+    x[ob] <- rnorm(length(ob), hole$tee["x"] + distance, sd_distance)
+    y[ob] <- rnorm(length(ob), hole$tee["y"] + aim, sd_side)
+    lie[ob] <- classify_lie(x[ob], y[ob], hole)
+  }
+  tee_lie <- lie   # where the tee shot finished (before any water drop)
+
+  wet <- lie == "water"
+  if (any(wet)) {
+    strokes[wet] <- strokes[wet] + 1
+    y[wet] <- drop_from_water(x[wet], y[wet], hole)
+    lie[wet] <- classify_lie(x[wet], y[wet], hole)
+  }
+
+  tee_x <- x; tee_y <- y
+  approach_yards <- unname(yards_to_pin(x, y, hole))
+
+  result <- play_out(x, y, lie, strokes, hole, p, track = track)
+
+  shots <- data.frame(
     club = club_name,
-    x = x,
-    y = y,
-    lie = lie,
-    # 1 for the tee shot itself, plus what it takes to finish from there.
-    expected_score = 1 + strokes_to_finish(x, y, lie, hole, rough_penalty, sand_penalty)
+    tee_x = unname(tee_x), tee_y = unname(tee_y), tee_lie = tee_lie,
+    approach_yards = approach_yards,
+    score = result$score,
+    gir = !is.na(result$first_green_strokes) &
+      result$first_green_strokes <= hole$par - 2,
+    proximity_ft = result$proximity_ft
   )
+
+  # Paths for drawing: tee -> tee-shot landing -> each later shot.
+  ids <- seq_len(min(track, n))
+  start <- data.frame(ball = ids, x = unname(hole$tee["x"]), y = unname(hole$tee["y"]), step = 0)
+  first <- data.frame(ball = ids, x = tee_x[ids], y = tee_y[ids], step = 1)
+  later <- result$path
+  if (!is.null(later)) later$step <- 1 + ave(later$ball, later$ball, FUN = seq_along)
+  paths <- rbind(start, first, later)
+  paths$club <- club_name
+  attr(shots, "paths") <- paths[order(paths$ball, paths$step), ]
+  shots
 }
 
-# One summary row per club: average score and where the shots ended up.
+# One summary row per club.
 summarise_shots <- function(shots) {
-  lies <- c("fairway", "rough", "bunker", "water", "OB")
   rows <- lapply(split(shots, shots$club), function(d) {
-    pct <- sapply(lies, function(l) as.integer(round(100 * mean(d$lie == l))))
+    in_play <- !(d$tee_lie %in% c("water", "OB"))
+    trouble <- d$tee_lie %in% c("bunker", "trees", "water", "OB")
     data.frame(
       Club = d$club[1],
-      `Expected score` = round(mean(d$expected_score), 2),
-      `Fairway %` = pct[["fairway"]],
-      `Rough %`   = pct[["rough"]],
-      `Bunker %`  = pct[["bunker"]],
-      `Water %`   = pct[["water"]],
-      `OB %`      = pct[["OB"]],
+      `Expected score` = sprintf("%.2f", mean(d$score)),
+      `Approach left (yds)` = round(mean(d$approach_yards[in_play])),
+      `Fairway hit %` = round(100 * mean(d$tee_lie == "fairway")),
+      `Green in regulation %` = round(100 * mean(d$gir)),
+      `Proximity on green (ft)` = round(mean(d$proximity_ft[d$gir])),
+      `Trouble off tee %` = round(100 * mean(trouble)),
       check.names = FALSE
     )
   })
@@ -221,14 +465,43 @@ summarise_shots <- function(shots) {
   out[order(out$`Expected score`), ]
 }
 
-# Expected strokes from every spot on the hole (for the colour map).
-strokes_grid <- function(hole, rough_penalty = 0.25, sand_penalty = 0.35, step = 2) {
+
+# 7. Pictures -----------------------------------------------------------------
+
+lie_colours <- c(
+  OB      = "#2b5222",
+  rough   = "#4b8a35",
+  fairway = "#a2e276",  fairway_stripe = "#92d667",
+  tee     = "#a2e276",
+  fringe  = "#b2ea88",
+  green   = "#cdf5ad",
+  bunker  = "#f1e4bd",
+  water   = "#4a8fc7",
+  trees   = "#2c5a22"
+)
+
+# Colour every square yard of the hole, once, into an image.
+hole_raster <- function(hole) {
+  b <- hole$bounds
+  xs <- seq(b$x[1] + 0.5, b$x[2] - 0.5, by = 1)
+  ys <- seq(b$y[2] - 0.5, b$y[1] + 0.5, by = -1)   # top row first
+  grid <- expand.grid(x = xs, y = ys)
+  lie <- classify_lie(grid$x, grid$y, hole)
+
+  col <- lie_colours[lie]
+  # Mowing stripes on the fairway and tee, every 10 yards.
+  stripe <- lie %in% c("fairway", "tee") & (floor(grid$x / 10) %% 2 == 0)
+  col[stripe] <- lie_colours[["fairway_stripe"]]
+  matrix(col, nrow = length(ys), byrow = TRUE)
+}
+
+# Expected strokes from every spot (for the colour map).
+strokes_grid <- function(hole, step = 2) {
   grid <- expand.grid(
     x = seq(hole$bounds$x[1], hole$bounds$x[2], by = step),
     y = seq(hole$bounds$y[1], hole$bounds$y[2], by = step)
   )
   grid$lie <- classify_lie(grid$x, grid$y, hole)
-  grid$strokes <- strokes_to_finish(grid$x, grid$y, grid$lie, hole,
-                                    rough_penalty, sand_penalty)
+  grid$strokes <- strokes_to_finish(grid$x, grid$y, grid$lie, hole)
   grid
 }

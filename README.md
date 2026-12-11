@@ -9,18 +9,30 @@ A beginner R project analyzing golf data, in two parts:
 
 ![Hole simulator](output/hole_simulator_screenshot.jpg)
 
-The app "hits" hundreds of pretend tee shots with each club on a made-up par 4, with a fairway bunker, a pond and rough. Each shot lands somewhere random, based on the club's average distance and how much it scatters (a **Monte Carlo simulation**). For each landing spot, the app looks up how many strokes a tour player typically needs to finish the hole from there (an **expected strokes** model, the idea behind "strokes gained"). Averaging these shows which club gives the lower expected score.
+The app plays each hole a thousand times with each club, shot by shot:
+
+1. **Tee shot:** each ball lands somewhere random, based on the club's average distance and left/right scatter.
+2. **Approach shots:** from wherever the ball ends up, it aims at the pin. Longer shots miss by more (about 4.5% of the shot's length), and shots from the rough, bunkers or trees miss by more still. It keeps hitting until the ball is on or near the green.
+3. **Short game and putting:** from there, it uses tour-average **expected strokes** to finish (the idea behind "strokes gained").
+
+This is a **Monte Carlo simulation**. It shows the real trade-off: Driver leaves a shorter approach (e.g. 155 yards instead of 185) but finds more trouble off the tee.
+
+There are two holes, both par 4s:
+- **The Pond** (438 yds): bends right around a pond, with a fairway bunker where long drives land.
+- **The Bunkers** (386 yds): lined with trees, with cross bunkers in the Driver landing zone.
 
 You can:
-- change each club's distance and left/right scatter
-- change where you aim
-- change how many extra strokes the rough and bunkers cost
+- change each club's distance and scatter, and where you aim
+- change approach accuracy and how much harder the rough and bunkers make approaches
+- see shot paths, tee-shot landing spots and yardage markers (100/150/200)
 - turn on a color map showing expected strokes from every spot
 - click anywhere on the hole to see what a ball there is worth
 
+Results per club: expected score, approach distance left, fairways hit, greens in regulation, proximity to the hole, and trouble off the tee.
+
 **Run it:** open `app.R` in RStudio and click **Run App**. It needs the `shiny` package: `install.packages("shiny")`.
 
-The expected-strokes values are rounded estimates in the spirit of the published PGA Tour strokes-gained baselines, not official numbers.
+**Calibration:** the approach scatter was tuned so that a simulated approach from the fairway averages about the same as the tour baseline (130 yds: 2.90 simulated vs 2.88 baseline; 176 yds: 3.05 vs 3.06). The baseline values are rounded estimates in the spirit of the published PGA Tour strokes-gained data, not official numbers.
 
 ## 2. Masters history
 
@@ -37,7 +49,7 @@ The expected-strokes values are rounded estimates in the spirit of the published
 | File | What it does |
 |---|---|
 | `app.R` | The hole simulator app (layout and interactivity) |
-| `R/hole_model.R` | The simulator's model: hole shapes, shot scatter, expected strokes |
+| `R/hole_model.R` | The simulator's model: hole designs, shot-by-shot simulation, expected strokes |
 | `R/01_scrape_masters.R` | Scrapes the champions table from Wikipedia with `rvest`, cleans it, and saves `data/masters_champions.csv` |
 | `R/02_explore_masters.R` | Summarizes the data and makes the chart in `output/` |
 
@@ -55,5 +67,5 @@ The expected-strokes values are rounded estimates in the spirit of the published
 
 - Add the other three majors (PGA Championship, U.S. Open, The Open)
 - Compare winners' ages over time
-- Simulator: more holes, approach shots, a "skill level" setting
+- Simulator: par 3s and par 5s (with lay-ups), wind, a "skill level" setting
 - Add my own round data
