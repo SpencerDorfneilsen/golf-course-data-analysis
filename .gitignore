@@ -1,7 +1,11 @@
 # R / RStudio files that shouldn't be shared
+Rplots.pdf
 .Rproj.user/
 .Rhistory
 .RData
 .Ruserdata
 .Renviron
 .DS_Store
+
+# Claude Code local settings
+.claude/
