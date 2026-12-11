@@ -1,0 +1,91 @@
+year,country,champion,total_score,to_par,playoff
+1934,United States,Horton Smith,284,-4,FALSE
+1935,United States,Gene Sarazen,282,-6,TRUE
+1936,United States,Horton Smith,285,-3,FALSE
+1937,United States,Byron Nelson,283,-5,FALSE
+1938,United States,Henry Picard,285,-3,FALSE
+1939,United States,Ralph Guldahl,279,-9,FALSE
+1940,United States,Jimmy Demaret,280,-8,FALSE
+1941,United States,Craig Wood,280,-8,FALSE
+1942,United States,Byron Nelson,280,-8,TRUE
+1946,United States,Herman Keiser,282,-6,FALSE
+1947,United States,Jimmy Demaret,281,-7,FALSE
+1948,United States,Claude Harmon,279,-9,FALSE
+1949,United States,Sam Snead,282,-6,FALSE
+1950,United States,Jimmy Demaret,283,-5,FALSE
+1951,United States,Ben Hogan,280,-8,FALSE
+1952,United States,Sam Snead,286,-2,FALSE
+1953,United States,Ben Hogan,274,-14,FALSE
+1954,United States,Sam Snead,289,1,TRUE
+1955,United States,Cary Middlecoff,279,-9,FALSE
+1956,United States,Jack Burke Jr.,289,1,FALSE
+1957,United States,Doug Ford,283,-5,FALSE
+1958,United States,Arnold Palmer,284,-4,FALSE
+1959,United States,Art Wall Jr.,284,-4,FALSE
+1960,United States,Arnold Palmer,282,-6,FALSE
+1961,South Africa,Gary Player,280,-8,FALSE
+1962,United States,Arnold Palmer,280,-8,TRUE
+1963,United States,Jack Nicklaus,286,-2,FALSE
+1964,United States,Arnold Palmer,276,-12,FALSE
+1965,United States,Jack Nicklaus,271,-17,FALSE
+1966,United States,Jack Nicklaus,288,0,TRUE
+1967,United States,Gay Brewer,280,-8,FALSE
+1968,United States,Bob Goalby,277,-11,FALSE
+1969,United States,George Archer,281,-7,FALSE
+1970,United States,Billy Casper,279,-9,TRUE
+1971,United States,Charles Coody,279,-9,FALSE
+1972,United States,Jack Nicklaus,286,-2,FALSE
+1973,United States,Tommy Aaron,283,-5,FALSE
+1974,South Africa,Gary Player,278,-10,FALSE
+1975,United States,Jack Nicklaus,276,-12,FALSE
+1976,United States,Raymond Floyd,271,-17,FALSE
+1977,United States,Tom Watson,276,-12,FALSE
+1978,South Africa,Gary Player,277,-11,FALSE
+1979,United States,Fuzzy Zoeller,280,-8,TRUE
+1980,Spain,Seve Ballesteros,275,-13,FALSE
+1981,United States,Tom Watson,280,-8,FALSE
+1982,United States,Craig Stadler,284,-4,TRUE
+1983,Spain,Seve Ballesteros,280,-8,FALSE
+1984,United States,Ben Crenshaw,277,-11,FALSE
+1985,West Germany,Bernhard Langer,282,-6,FALSE
+1986,United States,Jack Nicklaus,279,-9,FALSE
+1987,United States,Larry Mize,285,-3,TRUE
+1988,Scotland,Sandy Lyle,281,-7,FALSE
+1989,England,Nick Faldo,283,-5,TRUE
+1990,England,Nick Faldo,278,-10,TRUE
+1991,Wales,Ian Woosnam,277,-11,FALSE
+1992,United States,Fred Couples,275,-13,FALSE
+1993,Germany,Bernhard Langer,277,-11,FALSE
+1994,Spain,José María Olazábal,279,-9,FALSE
+1995,United States,Ben Crenshaw,274,-14,FALSE
+1996,England,Nick Faldo,276,-12,FALSE
+1997,United States,Tiger Woods,270,-18,FALSE
+1998,United States,Mark O'Meara,279,-9,FALSE
+1999,Spain,José María Olazábal,280,-8,FALSE
+2000,Fiji,Vijay Singh,278,-10,FALSE
+2001,United States,Tiger Woods,272,-16,FALSE
+2002,United States,Tiger Woods,276,-12,FALSE
+2003,Canada,Mike Weir,281,-7,TRUE
+2004,United States,Phil Mickelson,279,-9,FALSE
+2005,United States,Tiger Woods,276,-12,TRUE
+2006,United States,Phil Mickelson,281,-7,FALSE
+2007,United States,Zach Johnson,289,1,FALSE
+2008,South Africa,Trevor Immelman,280,-8,FALSE
+2009,Argentina,Ángel Cabrera,276,-12,TRUE
+2010,United States,Phil Mickelson,272,-16,FALSE
+2011,South Africa,Charl Schwartzel,274,-14,FALSE
+2012,United States,Bubba Watson,278,-10,TRUE
+2013,Australia,Adam Scott,279,-9,TRUE
+2014,United States,Bubba Watson,280,-8,FALSE
+2015,United States,Jordan Spieth,270,-18,FALSE
+2016,England,Danny Willett,283,-5,FALSE
+2017,Spain,Sergio García,279,-9,TRUE
+2018,United States,Patrick Reed,273,-15,FALSE
+2019,United States,Tiger Woods,275,-13,FALSE
+2020,United States,Dustin Johnson,268,-20,FALSE
+2021,Japan,Hideki Matsuyama,278,-10,FALSE
+2022,United States,Scottie Scheffler,278,-10,FALSE
+2023,Spain,Jon Rahm,276,-12,FALSE
+2024,United States,Scottie Scheffler,277,-11,FALSE
+2025,Northern Ireland,Rory McIlroy,277,-11,TRUE
+2026,Northern Ireland,Rory McIlroy,276,-12,FALSE

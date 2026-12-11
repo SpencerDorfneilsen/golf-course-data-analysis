@@ -1,0 +1,7 @@
+# R / RStudio files that shouldn't be shared
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+.Renviron
+.DS_Store
