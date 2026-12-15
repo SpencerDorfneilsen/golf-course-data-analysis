@@ -247,6 +247,37 @@ make_hole_creek <- function() {
 }
 
 
+# Hole 4: a 162-yard par 3 over water. The pond guards the front and right
+# of the green; a bunker sits long left. Which club, and do you aim away
+# from the water?
+make_hole_island <- function() {
+  centre <- function(x) rep(0, length(x))
+  green_c <- c(160, 2)
+
+  pond <- make_blob(128, -10, 24, stretch = c(1, 1.5), phase = c(0.7, 2.4))
+  shapes <- rbind(
+    shape("tee", "tee", data.frame(x = c(-6, 6, 6, -6), y = c(-5, -5, 5, 5))),
+    shape("fringe", "fringe",
+          make_blob(green_c[1], green_c[2], 16, stretch = c(1, 1.2), phase = c(0.5, 1.7))),
+    shape("green", "green",
+          make_blob(green_c[1], green_c[2], 13.5, stretch = c(1, 1.2), phase = c(0.5, 1.7))),
+    shape("long_left", "bunker",
+          make_blob(178, 20, 5, stretch = c(1.6, 1), angle = 0.6)),
+    shape("pond", "water", pond)
+  )
+
+  trees <- rbind(
+    make_tree_line(seq(20, 200, by = 12), function(x) 42 + 3 * sin(x / 11)),
+    make_tree_line(seq(20, 200, by = 12), function(x) -48 - 3 * sin(x / 8))
+  )
+
+  build_hole("Hole 4: The Island", par = 3, pin = c(x = 162, y = -4),
+             centre_fn = centre, shapes = shapes, trees = trees,
+             bounds = list(x = c(-12, 205), y = c(-55, 50)),
+             green_centre = green_c)
+}
+
+
 # 4. Which surface is a ball on? ----------------------------------------------
 
 # Is each point (px, py) inside the polygon? "Ray casting": draw a line from
@@ -508,7 +539,10 @@ play_out <- function(x, y, lie, strokes, hole, p, track = 0, max_shots = 6) {
 # The full hole for one club: tee shot, then play_out().
 simulate_hole <- function(club_name, distance, sd_distance, sd_side, hole,
                           n = 1000, aim = 0, p = default_params, track = 25) {
-  # Tee shot.
+  # Tee shot. Nobody plans to fly the ball past the pin: on a par 3 (or a
+  # drivable par 4) you swing easier, so the planned distance is capped at
+  # the distance to the pin. The club's scatter stays the same.
+  distance <- min(distance, unname(yards_to_pin(hole$tee["x"], hole$tee["y"], hole)))
   x <- rnorm(n, hole$tee["x"] + distance, sd_distance)
   y <- rnorm(n, hole$tee["y"] + aim, sd_side)
   lie <- classify_lie(x, y, hole)
@@ -707,4 +741,9 @@ find_best_plan <- function(hole, club, aim, n = 500, p = default_params, progres
   # short par 4 where you never lay up): keep the first, simplest one.
   out <- out[!duplicated(round(out$expected_score, 6)), ]
   out[order(out$expected_score), ]
+}
+
+# All the built-in holes, in order.
+builtin_holes <- function() {
+  list(make_hole_pond(), make_hole_bunkers(), make_hole_creek(), make_hole_island())
 }

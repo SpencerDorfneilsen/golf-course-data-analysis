@@ -105,3 +105,22 @@ test_that("editing overwrites a round and removing moves it aside", {
   expect_true(file.exists(file.path("rounds", "removed", basename(path))))
   unlink("rounds", recursive = TRUE)
 })
+
+test_that("courses save, load and find their holes", {
+  old <- setwd(tempdir()); on.exit(setwd(old))
+  unlink("courses", recursive = TRUE)
+  save_course("My Course", c("Hole 4: The Island", "Hole 1: The Pond", "Gone hole"))
+  cs <- load_courses()
+  expect_equal(names(cs), c("Example Course (built-in holes)", "My Course"))
+  hs <- course_holes(cs[["My Course"]], builtin_holes())
+  expect_equal(vapply(hs, function(h) h$par, 0), c(3, 4))
+  expect_equal(attr(hs, "missing"), "Gone hole")
+  unlink("courses", recursive = TRUE)
+})
+
+test_that("a tee shot is never planned past the pin", {
+  h <- make_hole_island()
+  set.seed(1)
+  s <- simulate_hole("Driver", 280, 1, 1, h, n = 200, track = 0)
+  expect_lt(abs(mean(s$tee_x) - h$yards), 3)
+})

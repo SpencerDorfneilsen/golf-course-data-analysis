@@ -25,103 +25,16 @@ source("R/hole_model.R")    # the model: holes, shots, scoring, strategy
 source("R/hole_builder.R")  # drawing your own holes, saving and loading
 source("R/player.R")        # skill levels, bags and player profiles
 source("R/rounds.R")        # logging rounds and strokes gained
+source("R/draw_hole.R")     # drawing holes and shots
+source("R/course.R")        # courses and printable game plans
 
 starting_players <- load_players()
 
 # Built-in holes plus any you've saved in the holes/ folder.
 hole_label <- function(h) sprintf("%s (par %d, %d yds)", h$name, h$par, h$yards)
 name_holes <- function(hs) setNames(hs, vapply(hs, hole_label, ""))
-starting_holes <- name_holes(c(list(make_hole_pond(), make_hole_bunkers(), make_hole_creek()),
-                               load_saved_holes()))
+starting_holes <- name_holes(c(builtin_holes(), load_saved_holes()))
 
-club_colours <- c(Driver = "#ffb300", `3 wood` = "#ffffff", Hybrid = "#4fc3f7",
-                  `5 iron` = "#f06292", `7 iron` = "#ce93d8", `9 iron` = "#ff7043")
-
-# Darker versions for line charts on a white background.
-line_colours <- c(Driver = "#f9a825", `3 wood` = "grey30", Hybrid = "#0288d1",
-                  `5 iron` = "#d81b60", `7 iron` = "#8e24aa", `9 iron` = "#e64a19")
-
-builder_colours <- c(fairway = "#a2e276", green = "#cdf5ad", bunker = "#f1e4bd",
-                     water = "#4a8fc7", ob = "#9e9e9e")
-
-
-# Drawing helpers --------------------------------------------------------------
-
-# Tree outlines and highlights, so the trees look round.
-tree_polygons <- function(trees) {
-  if (nrow(trees) == 0) return(NULL)
-  t <- seq(0, 2 * pi, length.out = 20)
-  do.call(rbind, lapply(seq_len(nrow(trees)), function(i) {
-    rbind(
-      data.frame(id = paste0(i, "a"), part = "canopy",
-                 x = trees$x[i] + trees$r[i] * cos(t), y = trees$y[i] + trees$r[i] * sin(t)),
-      data.frame(id = paste0(i, "b"), part = "highlight",
-                 x = trees$x[i] - trees$r[i] * 0.3 + trees$r[i] * 0.45 * cos(t),
-                 y = trees$y[i] + trees$r[i] * 0.3 + trees$r[i] * 0.45 * sin(t))
-    )
-  }))
-}
-
-# The expected-strokes map: semi-transparent tiles, pale = good, dark = bad.
-map_colour <- function(strokes) {
-  palette <- colorRampPalette(c("#fff7bc", "#fe9929", "#cc4c02", "#662506", "#1a0a00"))(100)
-  idx <- pmin(100, pmax(1, round((strokes - 1) / 4 * 99) + 1))   # 1 to 5 strokes
-  palette[idx]
-}
-
-# Draws a hole, optionally with simulated shots on top.
-draw_hole <- function(h, shots = NULL, show_paths = TRUE, map = NULL) {
-  b <- h$bounds
-  p <- ggplot() +
-    geom_blank(data = data.frame(x = b$x, y = b$y), aes(x, y)) +
-    annotation_raster(h$raster, xmin = b$x[1], xmax = b$x[2],
-                      ymin = b$y[1], ymax = b$y[2], interpolate = TRUE)
-
-  trees <- tree_polygons(h$trees)
-  if (!is.null(trees)) {
-    p <- p +
-      geom_polygon(data = trees, aes(x, y, group = id, fill = part),
-                   colour = NA, show.legend = FALSE) +
-      scale_fill_manual(values = c(canopy = "#2c5a22", highlight = "#3f7a31"))
-  }
-
-  if (!is.null(map)) {
-    p <- p + geom_tile(data = map, aes(x, y), fill = map_colour(map$strokes),
-                       width = 2, height = 2, alpha = 0.8)
-  }
-
-  if (!is.null(shots)) {
-    # Tee-shot landing spots (up to 300 per club, so the hole stays visible).
-    landings <- do.call(rbind, lapply(split(shots, shots$club), function(d) head(d, 300)))
-    p <- p + geom_point(data = landings, aes(tee_x, tee_y, colour = club),
-                        size = 0.8, alpha = 0.5)
-    if (show_paths && !is.null(attr(shots, "paths"))) {
-      # Approach shots only (from where the tee shot landed), 15 balls per club.
-      paths <- attr(shots, "paths")
-      paths <- paths[paths$step >= 1 & paths$ball <= 15, ]
-      p <- p + geom_path(data = paths,
-                         aes(x, y, group = interaction(club, ball), colour = club),
-                         linewidth = 0.4, alpha = 0.7)
-    }
-  }
-
-  p +
-    scale_colour_manual(values = club_colours, name = NULL) +
-    geom_point(data = h$markers, aes(x, y), fill = h$markers$colour,
-               shape = 21, size = 2.5, colour = "grey20") +
-    annotate("point", x = h$tee["x"], y = h$tee["y"], shape = 22, size = 3,
-             fill = "white", colour = "black") +
-    annotate("segment", x = h$pin["x"], xend = h$pin["x"],
-             y = h$pin["y"], yend = h$pin["y"] + 11, linewidth = 0.7) +
-    annotate("polygon", x = h$pin["x"] + c(0, 7, 0), y = h$pin["y"] + c(11, 9, 7),
-             fill = "#e53935", colour = NA) +
-    annotate("point", x = h$pin["x"], y = h$pin["y"], size = 1.2) +
-    coord_fixed(xlim = b$x, ylim = b$y, expand = FALSE) +
-    labs(x = "Yards from tee", y = "Yards left (+) / right (-)") +
-    theme_minimal(base_size = 13) +
-    theme(legend.position = "bottom") +
-    guides(colour = guide_legend(override.aes = list(size = 4, alpha = 1, linewidth = 1)))
-}
 
 
 # UI --------------------------------------------------------------------------
@@ -294,6 +207,47 @@ log_tab <- tabPanel(
   )
 )
 
+starting_courses <- load_courses()
+hole_names <- function(hs) unname(vapply(hs, function(h) h$name, ""))
+
+plan_tab <- tabPanel(
+  "Game plan",
+  br(),
+  p("Pick a course, and the app finds the best tee club, aim and plan for every hole for the",
+    "player chosen on the left. Then download it as a PDF to take to the course."),
+  fluidRow(
+    column(
+      4,
+      selectInput("gp_course", "Course", choices = names(starting_courses)),
+      tags$details(
+        tags$summary("Make or change a course"),
+        selectizeInput("gp_holes", "Holes, in playing order", multiple = TRUE,
+                       choices = hole_names(starting_holes),
+                       selected = starting_courses[[1]]$holes,
+                       options = list(plugins = list("remove_button"))),
+        textInput("gp_name", "Course name", placeholder = "e.g. Home Course"),
+        actionButton("gp_save", "Save course"),
+        uiOutput("gp_save_status"),
+        helpText("Make holes in the Build a hole tab first. Add holes in the order you play them;",
+                 "click the x on a hole to remove it.")
+      ),
+      numericInput("gp_n", "Balls per option (more = slower but steadier)", 300,
+                   min = 100, max = 1000, step = 100),
+      actionButton("gp_make", "Make game plan", class = "btn-primary"),
+      br(), br(),
+      uiOutput("gp_download_ui")
+    ),
+    column(
+      8,
+      uiOutput("gp_summary")
+    )
+  ),
+  tableOutput("gp_table"),
+  uiOutput("gp_show_ui"),
+  plotOutput("gp_map", height = "380px"),
+  uiOutput("gp_advice")
+)
+
 stats_tab <- tabPanel(
   "My stats",
   br(),
@@ -353,7 +307,7 @@ ui <- fluidPage(
     ),
     mainPanel(
       width = 9,
-      tabsetPanel(id = "tabs", compare_tab, strategy_tab, bag_tab, builder_tab, log_tab, stats_tab)
+      tabsetPanel(id = "tabs", compare_tab, strategy_tab, bag_tab, builder_tab, log_tab, stats_tab, plan_tab)
     )
   )
 )
@@ -993,6 +947,106 @@ server <- function(input, output, session) {
                `Finished` = paste0(w$result, ifelse(w$penalty > 0, sprintf(" (+%d penalty)", w$penalty), "")),
                `Strokes gained` = sprintf("%+.2f", w$strokes_gained), check.names = FALSE)
   })
+
+  # ---- Tab 7: Game plan ---------------------------------------------------------
+
+  all_courses <- reactiveVal(starting_courses)
+
+  # Keep the hole list up to date when you build new holes.
+  observe({
+    updateSelectizeInput(session, "gp_holes", choices = hole_names(all_holes()),
+                         selected = isolate(input$gp_holes))
+  })
+
+  # Picking a course fills in its holes and name.
+  observeEvent(input$gp_course, {
+    cr <- all_courses()[[input$gp_course]]
+    req(cr)
+    updateSelectizeInput(session, "gp_holes", selected = cr$holes)
+    updateTextInput(session, "gp_name", value = if (grepl("built-in", cr$name)) "" else cr$name)
+  })
+
+  observeEvent(input$gp_save, {
+    msg <- if (length(input$gp_holes) == 0) "Add at least one hole." else
+      if (!nzchar(trimws(input$gp_name))) "Give the course a name." else NULL
+    if (!is.null(msg)) {
+      output$gp_save_status <- renderUI(tags$p(style = "color:#c62828", msg))
+      return()
+    }
+    path <- save_course(trimws(input$gp_name), input$gp_holes)
+    courses <- load_courses()
+    all_courses(courses)
+    updateSelectInput(session, "gp_course", choices = names(courses), selected = trimws(input$gp_name))
+    output$gp_save_status <- renderUI(tags$p(style = "color:#2e7d32", paste("Saved to", path)))
+  })
+
+  game_plan <- eventReactive(input$gp_make, {
+    validate(need(length(input$gp_holes) > 0, "Add some holes to the course first."))
+    holes <- course_holes(list(holes = input$gp_holes), unname(all_holes()))
+    player <- current_player()
+    b <- bag()
+    p <- params()
+    withProgress(message = sprintf("Planning %d holes...", length(holes)), value = 0, {
+      gp <- make_game_plan(holes, b, p, n = input$gp_n,
+                           progress = function(step) incProgress(step))
+    })
+    course <- if (nzchar(trimws(input$gp_name))) trimws(input$gp_name) else input$gp_course
+    list(plan = gp, holes = holes, bag = b, params = p,
+         player = if (nzchar(player$name)) player$name else player$level, course = course)
+  })
+
+  output$gp_summary <- renderUI({
+    g <- game_plan()
+    gp <- g$plan
+    diff <- sum(gp$expected_score) - sum(gp$par)
+    HTML(sprintf(
+      "<p style='font-size:16px'>Game plan for <b>%s</b> at <b>%s</b>: expected score <b>%.1f</b> (%+.1f over %d holes).<br>Toughest hole for you: <b>%s</b> (%+.2f over par).</p>",
+      g$player, g$course, sum(gp$expected_score), diff, nrow(gp),
+      gp$name[which.max(gp$expected_score - gp$par)], max(gp$expected_score - gp$par)))
+  })
+
+  output$gp_table <- renderTable({
+    gp <- game_plan()$plan
+    data.frame(Hole = gp$hole, Name = sub("^Hole [0-9]+: ", "", gp$name), Par = as.integer(gp$par),
+               Yards = as.integer(gp$yards), `Tee shot` = paste0(gp$club, ", aim ", gp$aim_text),
+               `Next shots` = ifelse(nzchar(plan_advice(gp)), plan_advice(gp), "-"),
+               Expected = sprintf("%.2f", gp$expected_score), check.names = FALSE)
+  })
+
+  output$gp_show_ui <- renderUI({
+    gp <- game_plan()$plan
+    selectInput("gp_show", "Show hole", choices = setNames(seq_len(nrow(gp)), gp$name))
+  })
+
+  output$gp_map <- renderPlot({
+    g <- game_plan()
+    i <- as.integer(req(input$gp_show))
+    req(i <= nrow(g$plan))
+    game_plan_map(g$plan[i, ], g$holes[[i]], g$bag, g$params)
+  })
+
+  output$gp_advice <- renderUI({
+    g <- game_plan()
+    i <- as.integer(req(input$gp_show))
+    req(i <= nrow(g$plan))
+    tags$p(style = "font-size:15px; white-space:pre-line", hole_advice(g$plan[i, ]))
+  })
+
+  output$gp_download_ui <- renderUI({
+    game_plan()
+    downloadButton("gp_pdf", "Download PDF")
+  })
+
+  output$gp_pdf <- downloadHandler(
+    filename = function() {
+      slug <- gsub("^-|-$", "", gsub("[^a-z0-9]+", "-", tolower(game_plan()$course)))
+      paste0("game-plan-", slug, ".pdf")
+    },
+    content = function(file) {
+      g <- game_plan()
+      game_plan_pdf(g$plan, g$holes, g$bag, g$params, file, g$player, g$course)
+    }
+  )
 }
 
 shinyApp(ui, server)

@@ -1,10 +1,11 @@
 # Golf Course Data Analysis
 
-A beginner R project analyzing golf data, in three parts:
+A beginner R project analyzing golf data, in four parts:
 
 1. **Hole simulator** (an interactive Shiny app): which club should you hit off the tee, and where should you aim, for *your* game?
 2. **Round tracker** (in the same app): log real rounds shot by shot and see where you gain and lose strokes.
-3. **Masters history**: how have winning scores changed since 1934?
+3. **Course game plan** (in the same app): the best club, aim and plan for every hole on a course, as a printable PDF.
+4. **Masters history**: how have winning scores changed since 1934?
 
 ## 1. Hole simulator: which club, and where to aim?
 
@@ -18,10 +19,13 @@ The app plays each hole a thousand times with each club, shot by shot:
 
 This is a **Monte Carlo simulation**. It shows the real trade-off: Driver leaves a shorter approach (e.g. 155 yards instead of 185) but finds more trouble off the tee.
 
-There are three built-in holes:
+There are four built-in holes:
 - **The Pond** (par 4, 438 yds): bends right around a pond, with a fairway bunker where long drives land.
 - **The Bunkers** (par 4, 386 yds): lined with trees, with cross bunkers in the Driver landing zone.
 - **The Creek** (par 5, 557 yds): a creek crosses the fairway about 90 yards short of the green. Go for it in two, or lay up?
+- **The Island** (par 3, 162 yds): over a pond that guards the front and right of the green.
+
+Tee shots are never planned to fly past the pin: with a longer club on a short hole, you swing easier (same scatter, shorter distance), like a real golfer would.
 
 Balls in a pond take a drop beside it; balls in a creek that crosses the hole take a drop back on the line from the pin, like the real rule.
 
@@ -97,7 +101,18 @@ Five **made-up example rounds** (in `examples/rounds/`) let you try it before lo
 
 **Amateur benchmarks:** for players below tour level, expected strokes are the tour baseline plus extra strokes that grow with distance (a 10 handicap needs about 0.85 more strokes than a pro from 450 yards, and fewer from closer in), plus a putting multiplier. For example, from a 400-yard tee: tour 4.00, 10 handicap 4.78, 30 handicap 5.92. These are rough estimates aimed at published amateur averages. The simulator uses the same model.
 
-## 3. Masters history
+## 3. Course game plan
+
+![Game plan](output/game_plan_screenshot.jpg)
+
+The **Game plan** tab puts holes together into a **course** (the built-in Example Course, or your own from holes you built, saved in `courses/`). For the player chosen in the sidebar, it finds for every hole:
+- the best tee club and aim, plus the next-best club
+- the best plan for the next shots (where to aim approaches, when to go for the green, where to lay up)
+- the expected score, and which hole is toughest for you
+
+**Download PDF** makes a printable game plan to take to the course: a summary page, then one page per hole with the map, the recommended tee shot drawn on it, and the advice. See [an example for a 10 handicap](output/example_game_plan.pdf).
+
+## 4. Masters history
 
 ![Masters winning scores](output/masters_winning_scores.png)
 
@@ -116,7 +131,9 @@ Five **made-up example rounds** (in `examples/rounds/`) let you try it before lo
 | `R/player.R` | Skill levels, typical bags, and saving/loading player profiles in `profiles/` |
 | `R/hole_builder.R` | Turns a drawn or traced hole into a playable one; saves and loads `holes/*.json` |
 | `R/rounds.R` | Reads the round shorthand, calculates strokes gained, saves and loads rounds |
-| `holes/`, `profiles/`, `rounds/` | Your saved holes, players and rounds (created when you save the first one) |
+| `R/course.R` | Courses, game plans, and the printable PDF |
+| `R/draw_hole.R` | Draws holes and shots with ggplot2 (used by the app and the PDF) |
+| `holes/`, `profiles/`, `rounds/`, `courses/` | Your saved holes, players, rounds and courses (created when you save the first one) |
 | `examples/rounds/` | Made-up example rounds for trying the stats page |
 | `tests/` | Automated tests (run with `Rscript tests/run_tests.R`) |
 | `masters/01_scrape_masters.R` | Scrapes the champions table from Wikipedia with `rvest`, cleans it, and saves `data/masters_champions.csv` |
@@ -127,7 +144,7 @@ The Masters scripts live in `masters/` rather than `R/`, because Shiny automatic
 ## How to run it
 
 1. Open `golf-analysis.Rproj` in RStudio.
-2. Install the packages once: `install.packages(c("shiny", "ggplot2", "png", "jpeg", "jsonlite", "testthat", "rvest", "dplyr", "readr"))`
+2. Install the packages once: `install.packages(c("shiny", "ggplot2", "gridExtra", "png", "jpeg", "jsonlite", "testthat", "rvest", "dplyr", "readr"))`
 3. **App:** open `app.R` and click **Run App**.
 4. **Masters analysis:** source `masters/01_scrape_masters.R`, then `masters/02_explore_masters.R`.
 5. **Tests:** run `Rscript tests/run_tests.R` from the project folder.
@@ -140,5 +157,5 @@ The Masters scripts live in `masters/` rather than `R/`, because Shiny automatic
 
 - Add the other three majors (PGA Championship, U.S. Open, The Open)
 - Compare winners' ages over time
-- Simulator: wind, editing saved holes, a full-course game plan
+- Simulator: wind, editing saved holes, more clubs (wedges)
 - Round tracker: link rounds to built holes, club used per shot, import launch monitor data
