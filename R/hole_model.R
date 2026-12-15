@@ -253,22 +253,27 @@ yards_to_pin <- function(x, y, hole) {
 
 # 5. Expected strokes to finish (short game and the colour map) ---------------
 
-strokes_to_finish <- function(x, y, lie, hole) {
+# p carries the player's skill: putt_mult and short_mult stretch the tour
+# numbers for a less skilled player (e.g. 1.15 = 15% more strokes beyond the
+# last one), and lie_penalty is the extra cost of each lie.
+strokes_to_finish <- function(x, y, lie, hole, p = default_params) {
   d <- unname(yards_to_pin(x, y, hole))
   out <- rep(NA_real_, length(x))
+  putts <- function(feet) 1 + (putts_expected(feet) - 1) * p$putt_mult
+  from_grass <- function(yards) 1 + (fairway_strokes(yards) - 1) * p$short_mult
 
   on_green <- lie == "green"
-  out[on_green] <- putts_expected(d[on_green] * 3)               # yards -> feet
+  out[on_green] <- putts(d[on_green] * 3)               # yards -> feet
   fringe <- lie == "fringe"
-  out[fringe] <- putts_expected(d[fringe] * 3) + 0.08             # a bit harder than a putt
+  out[fringe] <- putts(d[fringe] * 3) + 0.08             # a bit harder than a putt
   other <- lie %in% c("tee", "fairway", "rough", "bunker", "trees")
-  out[other] <- fairway_strokes(d[other]) + lie_penalty[lie[other]]
+  out[other] <- from_grass(d[other]) + p$lie_penalty[lie[other]]
 
   # Only for the colour map: water and OB spots.
   wet <- lie == "water"
-  out[wet] <- 1 + fairway_strokes(d[wet]) + lie_penalty[["rough"]]
+  out[wet] <- 1 + from_grass(d[wet]) + p$lie_penalty[["rough"]]
   ob <- lie == "OB"
-  out[ob] <- 1 + fairway_strokes(hole$yards)
+  out[ob] <- 1 + from_grass(hole$yards)
   out
 }
 
@@ -287,7 +292,11 @@ default_params <- list(
   approach_scatter = 0.045,
   rough_mult  = 1.6,        # from the rough, misses are this many times bigger
   bunker_mult = 2.0,        # same for fairway bunkers
-  trees_mult  = 2.5         # same for punching out of trees
+  trees_mult  = 2.5,        # same for punching out of trees
+  putt_mult   = 1,          # tour-level putting
+  short_mult  = 1,          # tour-level short game
+  lie_penalty = lie_penalty,
+  max_reach   = max_reach
 )
 
 scatter_multiplier <- function(lie, p) {
@@ -303,8 +312,8 @@ hit_toward_pin <- function(x, y, lie, hole, p) {
   dx <- hole$pin["x"] - x
   dy <- hole$pin["y"] - y
   d  <- sqrt(dx^2 + dy^2)
-  reach <- max_reach[lie]
-  reach[is.na(reach)] <- max_reach[["fairway"]]   # safety net for any other lie
+  reach <- p$max_reach[lie]
+  reach[is.na(reach)] <- p$max_reach[["fairway"]]   # safety net for any other lie
   planned <- pmin(d, reach)
 
   # Standard deviation of the miss grows with the length of the shot.
@@ -388,7 +397,7 @@ play_out <- function(x, y, lie, strokes, hole, p, track = 0, max_shots = 6) {
   }
 
   list(x = x, y = y, lie = lie,
-       score = strokes + strokes_to_finish(x, y, lie, hole),
+       score = strokes + strokes_to_finish(x, y, lie, hole, p),
        first_green_strokes = first_green_strokes,
        proximity_ft = proximity_ft,
        path = do.call(rbind, path))
@@ -505,13 +514,13 @@ hole_raster <- function(hole) {
 }
 
 # Expected strokes from every spot (for the colour map).
-strokes_grid <- function(hole, step = 2) {
+strokes_grid <- function(hole, p = default_params, step = 2) {
   grid <- expand.grid(
     x = seq(hole$bounds$x[1], hole$bounds$x[2], by = step),
     y = seq(hole$bounds$y[1], hole$bounds$y[2], by = step)
   )
   grid$lie <- classify_lie(grid$x, grid$y, hole)
-  grid$strokes <- strokes_to_finish(grid$x, grid$y, grid$lie, hole)
+  grid$strokes <- strokes_to_finish(grid$x, grid$y, grid$lie, hole, p)
   grid
 }
 

@@ -2,10 +2,10 @@
 
 A beginner R project analyzing golf data, in two parts:
 
-1. **Hole simulator** (an interactive Shiny app): should you hit Driver or 3 wood off the tee?
+1. **Hole simulator** (an interactive Shiny app): which club should you hit off the tee, and where should you aim, for *your* game?
 2. **Masters history**: how have winning scores changed since 1934?
 
-## 1. Hole simulator: Driver or 3 wood?
+## 1. Hole simulator: which club, and where to aim?
 
 ![Hole simulator](output/hole_simulator_screenshot.jpg)
 
@@ -30,9 +30,19 @@ You can:
 
 Results per club: expected score, approach distance left, fairways hit, greens in regulation, proximity to the hole, and trouble off the tee.
 
+### Your game: skill level and bag
+
+The **My bag** tab sets who is playing:
+
+- **Skill level** (tour pro, scratch, 10, 20 or 30 handicap) changes how accurate approach shots are and how many strokes the short game and putting take. For example, from 150 yards in the fairway the simulation gives about 2.98 strokes for a tour pro, 3.40 for a 10 handicap and 4.06 for a 30 handicap.
+- **Your clubs:** average distance and scatter (long/short and left/right) for Driver, 3 wood, hybrid, 5 iron, 7 iron and 9 iron. Untick clubs you don't carry. "Use typical clubs for this level" fills in starting values.
+- **Save player** stores the profile in `profiles/`, and you pick players from the sidebar.
+
+The amateur numbers are rough estimates scaled from the tour baselines toward published amateur averages, not official data.
+
 ### Best strategy
 
-The **Best strategy** tab tries five clubs (Driver, 3 wood, hybrid, 5 iron, 7 iron) at aim points from 30 yards right to 30 yards left, and finds the combination with the lowest expected score. It shows a chart of expected score by aim for each club and draws the winning strategy on the hole.
+The **Best strategy** tab tries every club in your bag at aim points from 30 yards right to 30 yards left, and finds the combination with the lowest expected score. It shows a chart of expected score by aim for each club and draws the winning strategy on the hole.
 
 ### Build your own hole
 
@@ -65,6 +75,7 @@ Only the traced shapes are saved, not the screenshot. Keep screenshots in the `s
 |---|---|
 | `app.R` | The hole simulator app (layout and interactivity) |
 | `R/hole_model.R` | The simulator's model: hole designs, shot-by-shot simulation, expected strokes |
+| `R/player.R` | Skill levels, typical bags, and saving/loading player profiles in `profiles/` |
 | `R/hole_builder.R` | Turns a drawn or traced hole into a playable one; saves and loads `holes/*.json` |
 | `holes/` | Holes you've built (created when you save your first one) |
 | `R/01_scrape_masters.R` | Scrapes the champions table from Wikipedia with `rvest`, cleans it, and saves `data/masters_champions.csv` |

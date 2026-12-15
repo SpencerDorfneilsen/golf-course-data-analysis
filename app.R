@@ -3,10 +3,11 @@
 # How to run: open this file in RStudio and click "Run App" (top right of the
 # editor). The app opens in a new window.
 #
-# Three tabs:
-#   Driver vs 3 wood : simulate a hole with two clubs and compare them
-#   Best strategy    : try every club at every aim point and find the best
-#   Build a hole     : draw your own hole (or trace a real one) and save it
+# Four tabs:
+#   Compare clubs : simulate a hole with two of your clubs and compare them
+#   Best strategy : try every club in your bag at every aim point
+#   My bag        : your skill level and club distances, saved as a profile
+#   Build a hole  : draw your own hole (or trace a real one) and save it
 #
 # A Shiny app has two parts:
 #   ui     = what you SEE (sliders, buttons, pictures, tables)
@@ -20,6 +21,9 @@ library(ggplot2)
 
 source("R/hole_model.R")    # the model: holes, shots, scoring, strategy
 source("R/hole_builder.R")  # drawing your own holes, saving and loading
+source("R/player.R")        # skill levels, bags and player profiles
+
+starting_players <- load_players()
 
 # Built-in holes plus any you've saved in the holes/ folder.
 hole_label <- function(h) sprintf("%s (par %d, %d yds)", h$name, h$par, h$yards)
@@ -27,11 +31,11 @@ name_holes <- function(hs) setNames(hs, vapply(hs, hole_label, ""))
 starting_holes <- name_holes(c(list(make_hole_pond(), make_hole_bunkers()), load_saved_holes()))
 
 club_colours <- c(Driver = "#ffb300", `3 wood` = "#ffffff", Hybrid = "#4fc3f7",
-                  `5 iron` = "#f06292", `7 iron` = "#ce93d8")
+                  `5 iron` = "#f06292", `7 iron` = "#ce93d8", `9 iron` = "#ff7043")
 
 # Darker versions for line charts on a white background.
 line_colours <- c(Driver = "#f9a825", `3 wood` = "grey30", Hybrid = "#0288d1",
-                  `5 iron` = "#d81b60", `7 iron` = "#8e24aa")
+                  `5 iron` = "#d81b60", `7 iron` = "#8e24aa", `9 iron` = "#e64a19")
 
 builder_colours <- c(fairway = "#a2e276", green = "#cdf5ad", bunker = "#f1e4bd",
                      water = "#4a8fc7", ob = "#9e9e9e")
@@ -119,7 +123,12 @@ draw_hole <- function(h, shots = NULL, show_paths = TRUE, map = NULL) {
 # UI --------------------------------------------------------------------------
 
 compare_tab <- tabPanel(
-  "Driver vs 3 wood",
+  "Compare clubs",
+  br(),
+  fluidRow(
+    column(4, selectInput("club_a", "Club 1", choices = CLUBS, selected = "Driver")),
+    column(4, selectInput("club_b", "Club 2", choices = CLUBS, selected = "3 wood"))
+  ),
   plotOutput("hole_plot", height = "380px", click = "hole_click"),
   p(em("Click anywhere on the hole to see what a ball there is worth.",
        "Flags at 100 (red), 150 (white) and 200 (blue) yards from the green.")),
@@ -128,17 +137,15 @@ compare_tab <- tabPanel(
   uiOutput("verdict"),
   tableOutput("summary_table"),
   p(em("Each ball is played from the tee until it's on or near the green;",
-       "the short game and putting use tour-average expected strokes.",
-       "Approach scatter of 4.5% is calibrated to roughly match tour averages",
+       "the short game and putting use expected strokes for your skill level",
        "(rounded estimates, not official data)."))
 )
 
 strategy_tab <- tabPanel(
   "Best strategy",
   br(),
-  p("Tries every club in the bag at aim points from 30 yards right to 30 yards left,",
-    "and finds the lowest expected score. Driver and 3 wood use your sidebar settings;",
-    "the other clubs use typical values."),
+  p("Tries every club in your bag at aim points from 30 yards right to 30 yards left,",
+    "and finds the lowest expected score. Change your clubs in the My bag tab."),
   tableOutput("bag_table"),
   fluidRow(
     column(4, numericInput("strat_n", "Balls per option", 500, min = 200, max = 2000, step = 100)),
@@ -150,6 +157,45 @@ strategy_tab <- tabPanel(
   tableOutput("strat_table"),
   p(em("Every option uses the same random swings (\"common random numbers\"),",
        "so the differences come from the strategy, not from luck."))
+)
+
+# One row of inputs per club.
+start_bag <- starting_players[[1]]$bag
+club_row <- function(i) {
+  fluidRow(
+    column(3, checkboxInput(paste0("inbag_", i), CLUBS[i], start_bag$in_bag[i])),
+    column(3, numericInput(paste0("dist_", i), NULL, start_bag$distance[i], min = 50, max = 350, step = 5)),
+    column(3, numericInput(paste0("sdl_", i), NULL, start_bag$sd_distance[i], min = 1, max = 60)),
+    column(3, numericInput(paste0("sds_", i), NULL, start_bag$sd_side[i], min = 1, max = 60))
+  )
+}
+
+bag_tab <- tabPanel(
+  "My bag",
+  br(),
+  fluidRow(
+    column(4, textInput("p_name", "Player name", starting_players[[1]]$name)),
+    column(4, selectInput("p_level", "Skill level", skill_levels$level,
+                          selected = starting_players[[1]]$level)),
+    column(4, br(), actionButton("p_reset", "Use typical clubs for this level"))
+  ),
+  uiOutput("skill_info"),
+  h4("Clubs"),
+  fluidRow(
+    column(3, strong("In bag")),
+    column(3, strong("Average distance (yds)")),
+    column(3, strong("Long/short scatter (yds)")),
+    column(3, strong("Left/right scatter (yds)"))
+  ),
+  lapply(seq_along(CLUBS), club_row),
+  helpText(
+    "Scatter: about 2 in 3 of your shots finish within this many yards of your",
+    "average distance (long/short) or your target line (left/right).",
+    "Not sure? Hit 10 balls on a range or launch monitor: the spread of your",
+    "middle 7 shots is roughly twice the scatter."
+  ),
+  actionButton("p_save", "Save player", class = "btn-success"),
+  uiOutput("p_status")
 )
 
 builder_tab <- tabPanel(
@@ -196,23 +242,15 @@ ui <- fluidPage(
   sidebarLayout(
     sidebarPanel(
       width = 3,
+      selectInput("player", "Player", choices = names(starting_players)),
       selectInput("hole", "Hole", choices = names(starting_holes)),
+      sliderInput("aim", "Tee shot aim (yards: + left, - right)", -30, 30, 0),
 
-      h4("Driver"),
-      sliderInput("driver_dist", "Average distance (yards)", 220, 320, 285, step = 5),
-      sliderInput("driver_sd", "Left/right scatter (yards)", 4, 30, 16),
-
-      h4("3 wood"),
-      sliderInput("wood_dist", "Average distance (yards)", 200, 290, 255, step = 5),
-      sliderInput("wood_sd", "Left/right scatter (yards)", 4, 30, 11),
-
-      sliderInput("aim", "Tee shot aim (yards: + left, - right)", -20, 20, 0),
-
-      h4("Approach shots"),
-      sliderInput("approach_scatter", "Approach scatter (% of shot length)",
-                  2.5, 8, 4.5, step = 0.5),
-      sliderInput("rough_mult", "Rough makes misses ___ times bigger", 1, 3, 1.6, step = 0.1),
-      sliderInput("bunker_mult", "Fairway bunker makes misses ___ times bigger", 1, 3.5, 2, step = 0.1),
+      tags$details(
+        tags$summary("Advanced settings"),
+        sliderInput("rough_mult", "Rough makes approach misses ___ times bigger", 1, 3, 1.6, step = 0.1),
+        sliderInput("bunker_mult", "Fairway bunker makes approach misses ___ times bigger", 1, 3.5, 2, step = 0.1)
+      ),
 
       hr(),
       numericInput("n_shots", "Balls per club", 1000, min = 100, max = 5000, step = 100),
@@ -222,7 +260,7 @@ ui <- fluidPage(
     ),
     mainPanel(
       width = 9,
-      tabsetPanel(id = "tabs", compare_tab, strategy_tab, builder_tab)
+      tabsetPanel(id = "tabs", compare_tab, strategy_tab, bag_tab, builder_tab)
     )
   )
 )
@@ -238,32 +276,109 @@ server <- function(input, output, session) {
     all_holes()[[input$hole]]
   })
 
-  params <- reactive({
-    p <- default_params
-    p$approach_scatter <- input$approach_scatter / 100
-    p$rough_mult  <- input$rough_mult
-    p$bunker_mult <- input$bunker_mult
-    p
+  # ---- The player (from the My bag tab) ------------------------------------
+
+  all_players <- reactiveVal(starting_players)
+
+  # The player as currently shown in the My bag tab. debounce() waits until
+  # you stop typing for a moment before re-simulating.
+  current_player <- debounce(reactive({
+    vals <- lapply(seq_along(CLUBS), function(i) c(
+      input[[paste0("dist_", i)]], input[[paste0("sdl_", i)]], input[[paste0("sds_", i)]]))
+    req(all(vapply(vals, function(v) length(v) == 3 && all(!is.na(v)) && all(v > 0), logical(1))))
+    list(
+      name  = input$p_name,
+      level = input$p_level,
+      bag   = data.frame(
+        club        = CLUBS,
+        in_bag      = vapply(seq_along(CLUBS), function(i) isTRUE(input[[paste0("inbag_", i)]]), logical(1)),
+        distance    = vapply(vals, `[`, 0, 1),
+        sd_distance = vapply(vals, `[`, 0, 2),
+        sd_side     = vapply(vals, `[`, 0, 3)
+      )
+    )
+  }), 600)
+
+  # Fill the My bag tab with a player's details.
+  show_player <- function(pl) {
+    updateTextInput(session, "p_name", value = pl$name)
+    updateSelectInput(session, "p_level", selected = pl$level)
+    fill_bag(pl$bag)
+  }
+  fill_bag <- function(b) {
+    for (i in seq_along(CLUBS)) {
+      row <- b[b$club == CLUBS[i], ]
+      if (nrow(row) == 0) next
+      updateCheckboxInput(session, paste0("inbag_", i), value = isTRUE(row$in_bag))
+      updateNumericInput(session, paste0("dist_", i), value = row$distance)
+      updateNumericInput(session, paste0("sdl_", i), value = row$sd_distance)
+      updateNumericInput(session, paste0("sds_", i), value = row$sd_side)
+    }
+  }
+
+  observeEvent(input$player, {
+    req(input$player %in% names(all_players()))
+    show_player(all_players()[[input$player]])
+  }, ignoreInit = TRUE)
+
+  observeEvent(input$p_reset, fill_bag(preset_bag(input$p_level)))
+
+  output$skill_info <- renderUI({
+    s <- skill_levels[skill_levels$level == input$p_level, ]
+    helpText(sprintf(
+      "%s: approach shots miss by about %.1f%% of their length; short game and putting are scaled to this level (rough estimates).",
+      s$level, 100 * s$approach_scatter))
   })
 
-  # ---- Tab 1: Driver vs 3 wood ----------------------------------------------
+  observeEvent(input$p_save, {
+    pl <- current_player()
+    if (!nzchar(trimws(pl$name))) {
+      output$p_status <- renderUI(tags$p(style = "color:#c62828", "Give the player a name."))
+      return()
+    }
+    pl$name <- trimws(pl$name)
+    path <- save_player(pl)
+    players <- all_players()
+    players[[pl$name]] <- pl
+    all_players(players)
+    updateSelectInput(session, "player", choices = names(players), selected = pl$name)
+    output$p_status <- renderUI(tags$p(style = "color:#2e7d32; margin-top:10px",
+                                       sprintf("Saved to %s. Pick this player from the sidebar any time.", path)))
+  })
+
+  params <- reactive(player_params(current_player(), input$rough_mult, input$bunker_mult))
+  bag <- reactive(player_bag(current_player()))
+
+  # Keep the Compare tab's club lists in step with what's in the bag.
+  observe({
+    clubs <- bag()$club
+    a <- if (isolate(input$club_a) %in% clubs) isolate(input$club_a) else clubs[1]
+    b <- if (isolate(input$club_b) %in% clubs) isolate(input$club_b) else clubs[min(2, length(clubs))]
+    updateSelectInput(session, "club_a", choices = clubs, selected = a)
+    updateSelectInput(session, "club_b", choices = clubs, selected = b)
+  })
+
+  # ---- Tab 1: Compare clubs ---------------------------------------------------
 
   shots <- reactive({
     input$rehit
     n <- max(100, min(5000, input$n_shots))
     h <- hole()
     p <- params()
-    driver <- simulate_hole("Driver", input$driver_dist, 12, input$driver_sd, h,
-                            n = n, aim = input$aim, p = p)
-    wood   <- simulate_hole("3 wood", input$wood_dist, 10, input$wood_sd, h,
-                            n = n, aim = input$aim, p = p)
-    out <- rbind(driver, wood)
-    attr(out, "paths") <- rbind(attr(driver, "paths"), attr(wood, "paths"))
+    b <- bag()
+    req(input$club_a %in% b$club, input$club_b %in% b$club, input$club_a != input$club_b)
+    sims <- lapply(c(input$club_a, input$club_b), function(cl) {
+      c_row <- b[b$club == cl, ]
+      simulate_hole(cl, c_row$distance, c_row$sd_distance, c_row$sd_side, h,
+                    n = n, aim = input$aim, p = p)
+    })
+    out <- rbind(sims[[1]], sims[[2]])
+    attr(out, "paths") <- rbind(attr(sims[[1]], "paths"), attr(sims[[2]], "paths"))
     out
   })
 
   output$hole_plot <- renderPlot({
-    map <- if (input$show_map) strokes_grid(hole()) else NULL
+    map <- if (input$show_map) strokes_grid(hole(), params()) else NULL
     draw_hole(hole(), shots(), input$show_paths, map)
   })
 
@@ -271,18 +386,19 @@ server <- function(input, output, session) {
 
   output$verdict <- renderUI({
     s <- shots()
-    d <- s[s$club == "Driver", ]
-    w <- s[s$club == "3 wood", ]
+    a_name <- input$club_a; b_name <- input$club_b
+    d <- s[s$club == a_name, ]
+    w <- s[s$club == b_name, ]
     in_play <- function(x) mean(x$approach_yards[!(x$tee_lie %in% c("water", "OB"))])
     diff <- mean(w$score) - mean(d$score)
     se <- sqrt(var(d$score) / nrow(d) + var(w$score) / nrow(w))
 
-    distances <- sprintf("Driver leaves about <b>%.0f yards</b> in; 3 wood leaves about <b>%.0f yards</b>.",
-                         in_play(d), in_play(w))
+    distances <- sprintf("%s leaves about <b>%.0f yards</b> in; %s leaves about <b>%.0f yards</b>.",
+                         a_name, in_play(d), b_name, in_play(w))
     if (abs(diff) < 2 * se) {
       verdict <- sprintf("<b>Too close to call:</b> the difference (%.3f strokes) is within the simulation's random noise. Try more balls.", abs(diff))
     } else {
-      better <- if (diff > 0) "Driver" else "3 wood"
+      better <- if (diff > 0) a_name else b_name
       verdict <- sprintf("<b>%s is better here</b>, by %.2f strokes per hole (about %.0f strokes if you played this hole 100 times).",
                          better, abs(diff), abs(diff) * 100)
     }
@@ -294,21 +410,14 @@ server <- function(input, output, session) {
     if (is.null(click)) return(NULL)
     h <- hole()
     lie <- classify_lie(click$x, click$y, h)
-    finish <- strokes_to_finish(click$x, click$y, lie, h)
+    finish <- strokes_to_finish(click$x, click$y, lie, h, params())
     yards <- yards_to_pin(click$x, click$y, h)
     HTML(sprintf(
-      "<p>Clicked spot: <b>%s</b>, %.0f yards from the pin. Tour players average <b>%.2f</b> strokes to finish from here.</p>",
-      lie, yards, finish))
+      "<p>Clicked spot: <b>%s</b>, %.0f yards from the pin. A %s player averages about <b>%.2f</b> strokes to finish from here.</p>",
+      lie, yards, tolower(current_player()$level), finish))
   })
 
   # ---- Tab 2: Best strategy -------------------------------------------------
-
-  bag <- reactive({
-    b <- default_bag
-    b[b$club == "Driver", c("distance", "sd_side")] <- c(input$driver_dist, input$driver_sd)
-    b[b$club == "3 wood", c("distance", "sd_side")] <- c(input$wood_dist, input$wood_sd)
-    b
-  })
 
   output$bag_table <- renderTable({
     b <- bag()
