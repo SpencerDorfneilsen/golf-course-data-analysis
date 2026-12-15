@@ -185,12 +185,35 @@ round_file_name <- function(date, course) {
   path
 }
 
-save_round <- function(shots, date, course) {
+# Saves a round. Give `path` to overwrite a round you're editing.
+save_round <- function(shots, date, course, path = NULL) {
   dir.create(ROUNDS_DIR, showWarnings = FALSE)
-  path <- round_file_name(date, course)
-  out <- cbind(date = format(as.Date(date)), course = course, shots)
+  if (is.null(path)) path <- round_file_name(date, course)
+  cols <- c("hole", "par", "shot", "lie", "distance", "penalty")
+  out <- cbind(date = format(as.Date(date)), course = course, shots[, cols])
   write.csv(out, path, row.names = FALSE)
   path
+}
+
+# Removing a round moves its file into rounds/removed/ instead of deleting
+# it, so a mistake can be undone by moving the file back.
+remove_round <- function(path) {
+  bin <- file.path(ROUNDS_DIR, "removed")
+  dir.create(bin, showWarnings = FALSE, recursive = TRUE)
+  file.rename(path, file.path(bin, basename(path)))
+}
+
+# The reverse of parse_round_text(): shots back into the shorthand, so a
+# saved round can be edited.
+shots_to_text <- function(shots) {
+  code <- setNames(names(LIE_CODES), LIE_CODES)
+  shots <- shots[order(shots$hole, shots$shot), ]
+  lines <- vapply(split(shots, shots$hole), function(d) {
+    toks <- paste0(code[d$lie], format(d$distance, trim = TRUE, drop0trailing = TRUE),
+                   strrep("P", d$penalty))
+    sprintf("%d par%d: %s", d$hole[1], d$par[1], paste(toks, collapse = " "))
+  }, "")
+  paste(lines[order(as.integer(names(lines)))], collapse = "\n")
 }
 
 # Every saved round (and optionally the made-up examples) as one shot table.

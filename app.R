@@ -31,7 +31,8 @@ starting_players <- load_players()
 # Built-in holes plus any you've saved in the holes/ folder.
 hole_label <- function(h) sprintf("%s (par %d, %d yds)", h$name, h$par, h$yards)
 name_holes <- function(hs) setNames(hs, vapply(hs, hole_label, ""))
-starting_holes <- name_holes(c(list(make_hole_pond(), make_hole_bunkers()), load_saved_holes()))
+starting_holes <- name_holes(c(list(make_hole_pond(), make_hole_bunkers(), make_hole_creek()),
+                               load_saved_holes()))
 
 club_colours <- c(Driver = "#ffb300", `3 wood` = "#ffffff", Hybrid = "#4fc3f7",
                   `5 iron` = "#f06292", `7 iron` = "#ce93d8", `9 iron` = "#ff7043")
@@ -158,6 +159,13 @@ strategy_tab <- tabPanel(
   plotOutput("strat_plot", height = "300px"),
   plotOutput("strat_hole", height = "340px"),
   tableOutput("strat_table"),
+  hr(),
+  h4("Then: how to play the next shots"),
+  p("Using the best tee shot above, tries", nrow(plan_options), "plans: where to aim approach shots,",
+    "when to go for the green, and where to lay up."),
+  actionButton("find_plan", "Find best plan", class = "btn-primary"),
+  uiOutput("plan_verdict"),
+  tableOutput("plan_table"),
   p(em("Every option uses the same random swings (\"common random numbers\"),",
        "so the differences come from the strategy, not from luck."))
 )
@@ -252,6 +260,7 @@ log_tab <- tabPanel(
   fluidRow(
     column(
       5,
+      selectInput("r_edit", "Round", c("New round" = "new")),
       fluidRow(
         column(6, dateInput("r_date", "Date", value = Sys.Date())),
         column(6, textInput("r_course", "Course", placeholder = "e.g. Home Course"))
@@ -259,6 +268,8 @@ log_tab <- tabPanel(
       textAreaInput("r_text", "Shots: one line per hole", rows = 16, width = "100%",
                     placeholder = round_example),
       actionButton("r_save", "Save round", class = "btn-success"),
+      conditionalPanel("input.r_edit != 'new'",
+        actionButton("r_remove", "Remove this round", class = "btn-outline-danger")),
       uiOutput("r_status"),
       hr(),
       h5("How to write a hole"),
@@ -316,6 +327,17 @@ ui <- fluidPage(
       selectInput("player", "Player", choices = names(starting_players)),
       selectInput("hole", "Hole", choices = names(starting_holes)),
       sliderInput("aim", "Tee shot aim (yards: + left, - right)", -30, 30, 0),
+
+      tags$details(
+        tags$summary("Plan for the next shots"),
+        radioButtons("plan_target", "Approach shots: aim at",
+                     c("The pin" = 0, "Between pin and middle" = 0.5, "Middle of the green" = 1)),
+        selectInput("plan_go", "Go for the green",
+                    c("Whenever I can reach it" = "Inf", "From 200 yds or closer" = "200",
+                      "From 170 yds or closer" = "170", "Never: always lay up" = "0")),
+        numericInput("plan_layup", "When laying up, leave (yds)", 100, min = 40, max = 160, step = 10),
+        helpText("Matters most on long par 4s and par 5s. Best strategy can pick these for you.")
+      ),
 
       tags$details(
         tags$summary("Advanced settings"),
@@ -417,7 +439,13 @@ server <- function(input, output, session) {
                                        sprintf("Saved to %s. Pick this player from the sidebar any time.", path)))
   })
 
-  params <- reactive(player_params(current_player(), input$rough_mult, input$bunker_mult))
+  params <- reactive({
+    p <- player_params(current_player(), input$rough_mult, input$bunker_mult)
+    p$approach_target <- as.numeric(input$plan_target)
+    p$go_max          <- as.numeric(input$plan_go)
+    p$layup_yards     <- if (is.numeric(input$plan_layup) && !is.na(input$plan_layup)) input$plan_layup else 100
+    p
+  })
   bag <- reactive(player_bag(current_player()))
 
   # Keep the Compare tab's club lists in step with what's in the bag.
@@ -555,6 +583,47 @@ server <- function(input, output, session) {
                `Fairway hit %` = round(best$fairway_pct),
                check.names = FALSE)
   }, digits = 0)
+
+  best_plan <- eventReactive(input$find_plan, {
+    st <- tryCatch(strategy(), error = function(e) NULL)
+    validate(need(!is.null(st), "Click 'Find best strategy' first, to pick the tee shot."))
+    top <- st$best[1, ]
+    b <- bag()
+    club <- b[b$club == as.character(top$club), ]
+    withProgress(message = "Trying every plan...", value = 0, {
+      res <- find_best_plan(st$hole, club, top$aim, n = input$strat_n, p = params(),
+                            progress = function(step) incProgress(step))
+    })
+    list(hole = st$hole, tee = top, results = res)
+  })
+
+  output$plan_verdict <- renderUI({
+    bp <- best_plan()
+    r <- bp$results
+    current <- r$expected_score[r$approach_target == as.numeric(input$plan_target) &
+                                r$go_max == as.numeric(input$plan_go) &
+                                r$layup_yards == input$plan_layup]
+    in_use <- length(current) == 1 && current - r$expected_score[1] < 0.005
+    gain <- if (in_use) " You're using this plan." else if (length(current) == 1)
+      sprintf(" That's %.2f strokes better than your current plan.", current - r$expected_score[1]) else ""
+    tagList(
+      HTML(sprintf("<p style='font-size:16px'>Best plan after %s: <b>%s</b> (expected score <b>%.2f</b>).%s</p>",
+                   bp$tee$club, r$plan[1], r$expected_score[1], gain)),
+      if (!in_use) actionButton("use_plan", "Use this plan")
+    )
+  })
+
+  output$plan_table <- renderTable({
+    r <- head(best_plan()$results, 8)
+    data.frame(Plan = r$plan, `Expected score` = sprintf("%.2f", r$expected_score), check.names = FALSE)
+  })
+
+  observeEvent(input$use_plan, {
+    top <- best_plan()$results[1, ]
+    updateRadioButtons(session, "plan_target", selected = as.character(top$approach_target))
+    updateSelectInput(session, "plan_go", selected = as.character(top$go_max))
+    updateNumericInput(session, "plan_layup", value = top$layup_yards)
+  })
 
   # ---- Tab 3: Build a hole ---------------------------------------------------
 
@@ -714,6 +783,59 @@ server <- function(input, output, session) {
 
   parsed_round <- reactive(parse_round_text(input$r_text))
 
+  # Your saved rounds (not the examples), newest first, for the Round menu.
+  my_rounds <- reactive({
+    rounds_version()
+    load_rounds(include_examples = FALSE)
+  })
+  refresh_round_menu <- function(selected = "new") {
+    s <- my_rounds()
+    idx <- rounds_index(s)
+    choices <- c("New round" = "new")
+    if (!is.null(idx)) {
+      idx <- idx[order(idx$date, decreasing = TRUE), ]
+      choices <- c(choices, setNames(idx$round_id,
+                                     paste("Edit:", format(idx$date, "%b %d, %Y"), "-", idx$course)))
+    }
+    updateSelectInput(session, "r_edit", choices = choices, selected = selected)
+  }
+  # Rebuild the menu whenever rounds change. After saving or removing we go
+  # back to "New round"; otherwise keep whatever was selected.
+  reset_menu <- FALSE
+  observe({
+    ids <- rounds_index(my_rounds())$round_id
+    keep <- isolate(input$r_edit)
+    sel <- if (!reset_menu && !is.null(keep) && keep %in% ids) keep else "new"
+    reset_menu <<- FALSE
+    refresh_round_menu(sel)
+  })
+
+  # Picking a saved round loads it for editing; "New round" clears the form.
+  observeEvent(input$r_edit, {
+    if (input$r_edit == "new") {
+      updateTextAreaInput(session, "r_text", value = "")
+      updateTextInput(session, "r_course", value = "")
+      updateDateInput(session, "r_date", value = Sys.Date())
+      return()
+    }
+    s <- isolate(my_rounds())
+    d <- s[s$round_id == input$r_edit, ]
+    if (nrow(d) == 0) return()
+    output$r_status <- renderUI(NULL)
+    updateTextAreaInput(session, "r_text", value = shots_to_text(d))
+    updateTextInput(session, "r_course", value = d$course[1])
+    updateDateInput(session, "r_date", value = d$date[1])
+  }, ignoreInit = TRUE)
+
+  observeEvent(input$r_remove, {
+    req(input$r_edit != "new")
+    remove_round(input$r_edit)
+    reset_menu <<- TRUE
+    rounds_version(rounds_version() + 1)
+    output$r_status <- renderUI(tags$p(style = "color:#2e7d32; margin-top:10px",
+      "Round removed (moved to rounds/removed/, so you can get it back)."))
+  })
+
   describe_shot <- function(lie, distance) {
     unit <- ifelse(lie == "green", "ft", "yds")
     sprintf("%s %s %s", tools::toTitleCase(lie), format(distance), unit)
@@ -757,11 +879,15 @@ server <- function(input, output, session) {
       output$r_status <- renderUI(tags$p(style = "color:#c62828; margin-top:10px", msg))
       return()
     }
-    path <- save_round(r$shots, input$r_date, trimws(input$r_course))
-    updateTextAreaInput(session, "r_text", value = "")
+    editing <- input$r_edit != "new"
+    path <- save_round(r$shots, input$r_date, trimws(input$r_course),
+                       path = if (editing) input$r_edit else NULL)
+    reset_menu <<- TRUE
     rounds_version(rounds_version() + 1)
+    updateTextAreaInput(session, "r_text", value = "")
     output$r_status <- renderUI(tags$p(style = "color:#2e7d32; margin-top:10px",
-      sprintf("Saved to %s. See it in the My stats tab.", path)))
+      sprintf("%s %s. See it in the My stats tab.", if (editing) "Updated" else "Saved to",
+              basename(path))))
   })
 
   # ---- Tab 6: My stats ------------------------------------------------------------

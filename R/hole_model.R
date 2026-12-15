@@ -117,6 +117,7 @@ build_hole <- function(name, par, pin, centre_fn, shapes, trees, bounds,
     priority  = c("ob", "water", "green", "fringe", "bunker", "trees", "tee", "fairway"),
     yards     = round(sqrt(sum((pin - tee)^2)))
   )
+  hole$green_centre <- c(x = unname(green_centre[1]), y = unname(green_centre[2]))
   # Yardage markers: 100 (red), 150 (white), 200 (blue) yards from the green.
   hole$markers <- data.frame(
     yards = c(100, 150, 200),
@@ -200,6 +201,48 @@ make_hole_bunkers <- function() {
   build_hole("Hole 2: The Bunkers", par = 4, pin = c(x = 386, y = 17),
              centre_fn = centre, shapes = shapes, trees = trees,
              bounds = list(x = c(-15, 415), y = c(-48, 68)),
+             green_centre = green_c)
+}
+
+
+# Hole 3: a 555-yard par 5 with a creek crossing the fairway about 90 yards
+# short of the green. Go for it in two, or lay up short of the creek?
+make_hole_creek <- function() {
+  centre <- function(x) ifelse(x < 300, 0, (x - 300)^2 / 4500)
+  green_c <- c(552, 14)
+
+  # The creek: a wiggly band crossing the hole from side to side.
+  cy <- seq(-62, 72, length.out = 40)
+  creek_x <- 462 + 4 * sin(cy / 9)
+  creek <- data.frame(x = c(creek_x - 7, rev(creek_x + 7)), y = c(cy, rev(cy)))
+
+  shapes <- rbind(
+    shape("tee", "tee", data.frame(x = c(-7, 7, 7, -7), y = c(-5, -5, 5, 5))),
+    shape("fairway", "fairway",
+          make_fairway(220, 448, centre, function(x) 18 + 3 * sin(x / 40))),
+    shape("approach", "fairway",
+          make_fairway(478, 538, centre, function(x) 14)),
+    shape("fringe", "fringe",
+          make_blob(green_c[1], green_c[2], 17.5, stretch = c(1.1, 1), phase = c(1.2, 2.2))),
+    shape("green", "green",
+          make_blob(green_c[1], green_c[2], 15, stretch = c(1.1, 1), phase = c(1.2, 2.2))),
+    shape("fw_bunker", "bunker",
+          make_blob(330, -22, 6, stretch = c(2, 1), phase = c(0.4, 1.1))),
+    shape("greenside_left", "bunker",
+          make_blob(540, 36, 5, stretch = c(1.8, 1), angle = 0.3)),
+    shape("greenside_right", "bunker",
+          make_blob(548, -6, 5, stretch = c(1.6, 1), angle = -0.5)),
+    shape("creek", "water", creek)
+  )
+
+  trees <- rbind(
+    make_tree_line(seq(50, 590, by = 13), function(x) centre(x) + 40 + 4 * sin(x / 15)),
+    make_tree_line(seq(50, 590, by = 13), function(x) centre(x) - 38 - 4 * sin(x / 12))
+  )
+
+  build_hole("Hole 3: The Creek", par = 5, pin = c(x = 557, y = 17),
+             centre_fn = centre, shapes = shapes, trees = trees,
+             bounds = list(x = c(-15, 595), y = c(-60, 72)),
              green_centre = green_c)
 }
 
@@ -307,7 +350,11 @@ default_params <- list(
   putt_mult   = 1,          # tour-level putting
   grass_extra = 0,          # tour-level everywhere off the green
   lie_penalty = lie_penalty,
-  max_reach   = max_reach
+  max_reach   = max_reach,
+  # Shot strategy (see choose_target):
+  approach_target = 0,      # 0 = aim at the pin, 1 = aim at the middle of the green
+  go_max      = Inf,        # go for the green from up to this many yards (if you can reach)
+  layup_yards = 100         # otherwise lay up to leave this many yards
 )
 
 scatter_multiplier <- function(lie, p) {
@@ -316,46 +363,89 @@ scatter_multiplier <- function(lie, p) {
   ifelse(lie == "trees", p$trees_mult, 1)))
 }
 
-# One shot aimed at the pin from each ball's position. If the pin is too far
-# to reach from that lie, the ball goes as far as it can toward the pin.
-hit_toward_pin <- function(x, y, lie, hole, p) {
-  n  <- length(x)
-  dx <- hole$pin["x"] - x
-  dy <- hole$pin["y"] - y
-  d  <- sqrt(dx^2 + dy^2)
+# Where should each ball aim its next shot?
+#   GO FOR THE GREEN if it's within reach and within go_max yards: aim
+#   somewhere between the pin and the middle of the green (approach_target).
+#   Otherwise LAY UP: aim at the spot on the middle of the hole that leaves
+#   layup_yards to the pin, or as far toward it as you can hit.
+# Returns the target point and how far the ball is meant to fly.
+choose_target <- function(x, y, lie, hole, p) {
   reach <- p$max_reach[lie]
   reach[is.na(reach)] <- p$max_reach[["fairway"]]   # safety net for any other lie
-  planned <- pmin(d, reach)
+  d_pin <- unname(yards_to_pin(x, y, hole))
+
+  # Going for the green.
+  gx <- hole$pin["x"] + p$approach_target * (hole$green_centre["x"] - hole$pin["x"])
+  gy <- hole$pin["y"] + p$approach_target * (hole$green_centre["y"] - hole$pin["y"])
+  # (Once you're within 30 yards of your lay-up distance, you go for it, so
+  # a ball that finishes just past the lay-up spot doesn't lay up again.)
+  go <- d_pin <= pmin(reach, pmax(p$go_max, p$layup_yards + 30))
+
+  # Laying up: the point on the hole's centre line that leaves layup_yards.
+  xs <- seq(hole$tee["x"], hole$pin["x"], by = 1)
+  ys <- hole$centre_fn(xs)
+  left <- sqrt((xs - hole$pin["x"])^2 + (ys - hole$pin["y"])^2)
+  k <- which.min(abs(left - p$layup_yards))
+  tx <- ifelse(go, gx, xs[k])
+  ty <- ifelse(go, gy, ys[k])
+
+  dist <- sqrt((tx - x)^2 + (ty - y)^2)
+  list(tx = unname(tx), ty = unname(ty), dist = unname(dist),
+       planned = unname(pmin(dist, reach)))
+}
+
+# One shot from each ball's position toward its target. If the target is
+# out of reach, the ball goes as far as it can toward it.
+hit_next_shot <- function(x, y, lie, hole, p) {
+  n <- length(x)
+  t <- choose_target(x, y, lie, hole, p)
 
   # Standard deviation of the miss grows with the length of the shot.
-  sd <- p$approach_scatter * planned * scatter_multiplier(lie, p)
-  along <- planned + rnorm(n, 0, sd * 1.3)   # long/short misses are a bit bigger
-  side  <- rnorm(n, 0, sd)                    # left/right misses
+  sd <- p$approach_scatter * t$planned * scatter_multiplier(lie, p)
+  along <- t$planned + rnorm(n, 0, sd * 1.3)   # long/short misses are a bit bigger
+  side  <- rnorm(n, 0, sd)                      # left/right misses
 
-  ux <- dx / d   # unit vector pointing at the pin
-  uy <- dy / d
+  ux <- (t$tx - x) / t$dist   # unit vector pointing at the target
+  uy <- (t$ty - y) / t$dist
   list(x = unname(x + ux * along - uy * side),
        y = unname(y + uy * along + ux * side))
 }
 
-# After going in the water: one penalty stroke, then drop at the nearest dry
-# spot, moving sideways toward the middle of the hole.
+# After going in the water: one penalty stroke, then drop.
+#   1. Sideways (up to 40 yards toward the middle of the hole), like the
+#      lateral relief you'd take beside a pond.
+#   2. If there's no dry ground sideways (e.g. a creek that crosses the whole
+#      fairway), go BACK on the line from the pin through the ball until
+#      it's dry: "back-on-the-line" relief.
+# Returns the new x and y.
 drop_from_water <- function(x, y, hole) {
-  target <- hole$centre_fn(x)
-  dirn <- sign(target - y)
-  dirn[dirn == 0] <- 1
-  new_y <- y
+  bad <- function(px, py) classify_lie(px, py, hole) %in% c("water", "OB")
+  new_x <- x; new_y <- y
   wet <- rep(TRUE, length(x))
-  for (k in 1:120) {
+
+  dirn <- sign(hole$centre_fn(x) - y)
+  dirn[dirn == 0] <- 1
+  for (k in 1:40) {
     cand <- y + dirn * k
-    still_wet <- classify_lie(x, cand, hole) == "water"
-    found <- wet & !still_wet
-    new_y[found] <- cand[found] + dirn[found] * 1   # one extra yard clear
-    wet <- wet & still_wet
+    found <- wet & !bad(x, cand)
+    new_y[found] <- cand[found] + dirn[found]   # one extra yard clear
+    wet <- wet & !found
     if (!any(wet)) break
   }
-  new_y[wet] <- target[wet]
-  new_y
+
+  if (any(wet)) {
+    away_x <- x - hole$pin["x"]; away_y <- y - hole$pin["y"]
+    len <- sqrt(away_x^2 + away_y^2)
+    ux <- unname(away_x / len); uy <- unname(away_y / len)
+    for (k in 1:150) {
+      cx <- x + ux * k; cy <- y + uy * k
+      found <- wet & !bad(cx, cy)
+      new_x[found] <- cx[found] + ux[found] * 2; new_y[found] <- cy[found] + uy[found] * 2
+      wet <- wet & !found
+      if (!any(wet)) break
+    }
+  }
+  list(x = unname(new_x), y = unname(new_y))
 }
 
 # Play every ball from where it is until it's on/near the green.
@@ -377,7 +467,7 @@ play_out <- function(x, y, lie, strokes, hole, p, track = 0, max_shots = 6) {
     if (length(active) == 0) break
 
     start_x <- x[active]; start_y <- y[active]; start_lie <- lie[active]
-    new <- hit_toward_pin(start_x, start_y, start_lie, hole, p)
+    new <- hit_next_shot(start_x, start_y, start_lie, hole, p)
     new_lie <- classify_lie(new$x, new$y, hole)
     strokes[active] <- strokes[active] + 1
 
@@ -390,7 +480,8 @@ play_out <- function(x, y, lie, strokes, hole, p, track = 0, max_shots = 6) {
     wet <- new_lie == "water"
     if (any(wet)) {
       strokes[active[wet]] <- strokes[active[wet]] + 1
-      new$y[wet] <- drop_from_water(new$x[wet], new$y[wet], hole)
+      drop <- drop_from_water(new$x[wet], new$y[wet], hole)
+      new$x[wet] <- drop$x; new$y[wet] <- drop$y
       new_lie[wet] <- classify_lie(new$x[wet], new$y[wet], hole)
     }
 
@@ -442,7 +533,8 @@ simulate_hole <- function(club_name, distance, sd_distance, sd_side, hole,
   wet <- lie == "water"
   if (any(wet)) {
     strokes[wet] <- strokes[wet] + 1
-    y[wet] <- drop_from_water(x[wet], y[wet], hole)
+    drop <- drop_from_water(x[wet], y[wet], hole)
+    x[wet] <- drop$x; y[wet] <- drop$y
     lie[wet] <- classify_lie(x[wet], y[wet], hole)
   }
 
@@ -578,4 +670,41 @@ find_best_strategy <- function(hole, bag = default_bag, aims = seq(-30, 30, by =
 best_per_club <- function(results) {
   best <- do.call(rbind, lapply(split(results, results$club), function(d) d[which.min(d$expected_score), ]))
   best[order(best$expected_score), ]
+}
+
+# After picking the tee shot, try different plans for the shots that follow:
+# where to aim approaches, when to go for the green, and where to lay up.
+plan_options <- expand.grid(
+  approach_target = c(0, 0.5, 1),
+  go_max          = c(Inf, 200, 170, 0),
+  layup_yards     = c(100, 70, 120)
+)
+
+describe_plan <- function(approach_target, go_max, layup_yards) {
+  aim <- c("0" = "aim at the pin", "0.5" = "aim between the pin and the middle",
+           "1" = "aim at the middle of the green")[as.character(approach_target)]
+  go <- ifelse(is.infinite(go_max), "go for the green whenever you can reach it",
+        ifelse(go_max == 0, "always lay up on long shots",
+               sprintf("go for the green from %.0f yards or closer", go_max)))
+  sprintf("%s; %s; lay up to %.0f yards", aim, go, layup_yards)
+}
+
+find_best_plan <- function(hole, club, aim, n = 500, p = default_params, progress = NULL) {
+  rows <- lapply(seq_len(nrow(plan_options)), function(i) {
+    pp <- p
+    pp$approach_target <- plan_options$approach_target[i]
+    pp$go_max          <- plan_options$go_max[i]
+    pp$layup_yards     <- plan_options$layup_yards[i]
+    set.seed(2024)
+    s <- simulate_hole(club$club, club$distance, club$sd_distance, club$sd_side,
+                       hole, n = n, aim = aim, p = pp, track = 0)
+    if (!is.null(progress)) progress(1 / nrow(plan_options))
+    cbind(plan_options[i, ], expected_score = mean(s$score))
+  })
+  out <- do.call(rbind, rows)
+  out$plan <- describe_plan(out$approach_target, out$go_max, out$layup_yards)
+  # Several plans can give identical results (e.g. lay-up settings on a
+  # short par 4 where you never lay up): keep the first, simplest one.
+  out <- out[!duplicated(round(out$expected_score, 6)), ]
+  out[order(out$expected_score), ]
 }

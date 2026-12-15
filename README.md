@@ -13,14 +13,17 @@ A beginner R project analyzing golf data, in three parts:
 The app plays each hole a thousand times with each club, shot by shot:
 
 1. **Tee shot:** each ball lands somewhere random, based on the club's average distance and left/right scatter.
-2. **Approach shots:** from wherever the ball ends up, it aims at the pin. Longer shots miss by more (about 4.5% of the shot's length), and shots from the rough, bunkers or trees miss by more still. It keeps hitting until the ball is on or near the green.
+2. **Approach shots:** from wherever the ball ends up, it follows your **plan**: aim at the pin, the middle of the green, or in between, and either go for the green or lay up to a chosen yardage. Longer shots miss by more (about 4.5% of the shot's length), and shots from the rough, bunkers or trees miss by more still. It keeps hitting until the ball is on or near the green.
 3. **Short game and putting:** from there, it uses tour-average **expected strokes** to finish (the idea behind "strokes gained").
 
 This is a **Monte Carlo simulation**. It shows the real trade-off: Driver leaves a shorter approach (e.g. 155 yards instead of 185) but finds more trouble off the tee.
 
-There are two holes, both par 4s:
-- **The Pond** (438 yds): bends right around a pond, with a fairway bunker where long drives land.
-- **The Bunkers** (386 yds): lined with trees, with cross bunkers in the Driver landing zone.
+There are three built-in holes:
+- **The Pond** (par 4, 438 yds): bends right around a pond, with a fairway bunker where long drives land.
+- **The Bunkers** (par 4, 386 yds): lined with trees, with cross bunkers in the Driver landing zone.
+- **The Creek** (par 5, 557 yds): a creek crosses the fairway about 90 yards short of the green. Go for it in two, or lay up?
+
+Balls in a pond take a drop beside it; balls in a creek that crosses the hole take a drop back on the line from the pin, like the real rule.
 
 You can:
 - change each club's distance and scatter, and where you aim
@@ -44,6 +47,10 @@ The amateur numbers are rough estimates scaled from the tour baselines toward pu
 ### Best strategy
 
 The **Best strategy** tab tries every club in your bag at aim points from 30 yards right to 30 yards left, and finds the combination with the lowest expected score. It shows a chart of expected score by aim for each club and draws the winning strategy on the hole.
+
+Then **Find best plan** takes that tee shot and tries 36 plans for the shots after it: where to aim approaches (pin, middle of the green, or in between), when to go for the green (whenever you can reach, from 200 or 170 yards, or never), and where to lay up (70, 100 or 120 yards). **Use this plan** copies the winner into the sidebar.
+
+Example on The Creek: a tour pro scores best aiming at the pin and going for the green, while a 10 handicap does better aiming at the middle of the green and laying up to 120 yards when the green is out of reach.
 
 ### Build your own hole
 
@@ -73,6 +80,8 @@ Only the traced shapes are saved, not the screenshot. Keep screenshots in the `s
 ```
 
 Each shot is a letter for where it was hit from (**T**ee, **F**airway, **R**ough, **S**and, **X** recovery, **G**reen), followed by the distance to the hole: yards, or feet on the green. **P** after a shot adds a penalty stroke. The last shot is assumed holed. The app checks every line as you type and shows the round hole by hole before you save. Rounds are saved as tidy shot-level CSV files in `rounds/`.
+
+To fix a mistake, pick the round from the **Round** menu: it loads back into the shorthand so you can edit and re-save it. **Remove this round** moves the file to `rounds/removed/` instead of deleting it, so you can get it back.
 
 **My stats** calculates **strokes gained** for every shot:
 
@@ -131,5 +140,5 @@ The Masters scripts live in `masters/` rather than `R/`, because Shiny automatic
 
 - Add the other three majors (PGA Championship, U.S. Open, The Open)
 - Compare winners' ages over time
-- Simulator: smarter par 5 lay-ups, wind, editing saved holes
+- Simulator: wind, editing saved holes, a full-course game plan
 - Round tracker: link rounds to built holes, club used per shot, import launch monitor data

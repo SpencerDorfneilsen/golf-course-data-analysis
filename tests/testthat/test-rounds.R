@@ -84,3 +84,24 @@ test_that("rounds save and load back the same", {
   expect_false(identical(path, save_round(r, as.Date("2026-06-01"), "Test Course")))
   unlink("rounds", recursive = TRUE)
 })
+
+test_that("a round turns back into the same shorthand", {
+  text <- "1 par4: T400 F150 G20 G2\n2 par3: T170P S12 G6\n10 par5: T520 R250 F90 G15 G2"
+  r <- parse_round_text(text)$shots
+  expect_equal(shots_to_text(r), text)
+  expect_equal(parse_round_text(shots_to_text(r))$shots, r)
+})
+
+test_that("editing overwrites a round and removing moves it aside", {
+  old <- setwd(tempdir()); on.exit(setwd(old))
+  unlink("rounds", recursive = TRUE)
+  r <- parse_round_text("1 par4: T400 F150 G20 G2")$shots
+  path <- save_round(r, as.Date("2026-06-01"), "Test Course")
+  fixed <- parse_round_text("1 par4: T400 F150 G20")$shots
+  expect_equal(save_round(fixed, as.Date("2026-06-01"), "Test Course", path = path), path)
+  expect_equal(nrow(load_rounds()), 3)
+  remove_round(path)
+  expect_null(load_rounds())
+  expect_true(file.exists(file.path("rounds", "removed", basename(path))))
+  unlink("rounds", recursive = TRUE)
+})
