@@ -3,9 +3,14 @@
 # How to run: open this file in RStudio and click "Run App" (top right of the
 # editor). The app opens in a new window.
 #
+# Three tabs:
+#   Driver vs 3 wood : simulate a hole with two clubs and compare them
+#   Best strategy    : try every club at every aim point and find the best
+#   Build a hole     : draw your own hole (or trace a real one) and save it
+#
 # A Shiny app has two parts:
-#   ui     = what you SEE (sliders, buttons, the picture, the table)
-#   server = what HAPPENS when you change something (re-simulate, redraw)
+#   ui     = what you SEE (sliders, buttons, pictures, tables)
+#   server = what HAPPENS when you change something
 # Shiny reruns only the parts that depend on what you changed. This idea is
 # called "reactivity".
 # -----------------------------------------------------------------------------
@@ -13,16 +18,30 @@
 library(shiny)
 library(ggplot2)
 
-source("R/hole_model.R")  # the model: holes, shots, scoring
+source("R/hole_model.R")    # the model: holes, shots, scoring, strategy
+source("R/hole_builder.R")  # drawing your own holes, saving and loading
 
-# Build the holes once when the app starts (drawing them takes a moment).
-holes <- list(make_hole_pond(), make_hole_bunkers())
-names(holes) <- vapply(holes, function(h) sprintf("%s (par %d, %d yds)", h$name, h$par, h$yards), "")
+# Built-in holes plus any you've saved in the holes/ folder.
+hole_label <- function(h) sprintf("%s (par %d, %d yds)", h$name, h$par, h$yards)
+name_holes <- function(hs) setNames(hs, vapply(hs, hole_label, ""))
+starting_holes <- name_holes(c(list(make_hole_pond(), make_hole_bunkers()), load_saved_holes()))
 
-club_colours <- c(Driver = "#ffb300", `3 wood` = "#ffffff")
+club_colours <- c(Driver = "#ffb300", `3 wood` = "#ffffff", Hybrid = "#4fc3f7",
+                  `5 iron` = "#f06292", `7 iron` = "#ce93d8")
+
+# Darker versions for line charts on a white background.
+line_colours <- c(Driver = "#f9a825", `3 wood` = "grey30", Hybrid = "#0288d1",
+                  `5 iron` = "#d81b60", `7 iron` = "#8e24aa")
+
+builder_colours <- c(fairway = "#a2e276", green = "#cdf5ad", bunker = "#f1e4bd",
+                     water = "#4a8fc7", ob = "#9e9e9e")
+
+
+# Drawing helpers --------------------------------------------------------------
 
 # Tree outlines and highlights, so the trees look round.
 tree_polygons <- function(trees) {
+  if (nrow(trees) == 0) return(NULL)
   t <- seq(0, 2 * pi, length.out = 20)
   do.call(rbind, lapply(seq_len(nrow(trees)), function(i) {
     rbind(
@@ -35,27 +54,149 @@ tree_polygons <- function(trees) {
   }))
 }
 
-
 # The expected-strokes map: semi-transparent tiles, pale = good, dark = bad.
 map_colour <- function(strokes) {
   palette <- colorRampPalette(c("#fff7bc", "#fe9929", "#cc4c02", "#662506", "#1a0a00"))(100)
   idx <- pmin(100, pmax(1, round((strokes - 1) / 4 * 99) + 1))   # 1 to 5 strokes
   palette[idx]
 }
-map_layer <- function(g) {
-  geom_tile(data = g, aes(x, y), fill = map_colour(g$strokes),
-            width = 2, height = 2, alpha = 0.8)
+
+# Draws a hole, optionally with simulated shots on top.
+draw_hole <- function(h, shots = NULL, show_paths = TRUE, map = NULL) {
+  b <- h$bounds
+  p <- ggplot() +
+    geom_blank(data = data.frame(x = b$x, y = b$y), aes(x, y)) +
+    annotation_raster(h$raster, xmin = b$x[1], xmax = b$x[2],
+                      ymin = b$y[1], ymax = b$y[2], interpolate = TRUE)
+
+  trees <- tree_polygons(h$trees)
+  if (!is.null(trees)) {
+    p <- p +
+      geom_polygon(data = trees, aes(x, y, group = id, fill = part),
+                   colour = NA, show.legend = FALSE) +
+      scale_fill_manual(values = c(canopy = "#2c5a22", highlight = "#3f7a31"))
+  }
+
+  if (!is.null(map)) {
+    p <- p + geom_tile(data = map, aes(x, y), fill = map_colour(map$strokes),
+                       width = 2, height = 2, alpha = 0.8)
+  }
+
+  if (!is.null(shots)) {
+    # Tee-shot landing spots (up to 300 per club, so the hole stays visible).
+    landings <- do.call(rbind, lapply(split(shots, shots$club), function(d) head(d, 300)))
+    p <- p + geom_point(data = landings, aes(tee_x, tee_y, colour = club),
+                        size = 0.8, alpha = 0.5)
+    if (show_paths && !is.null(attr(shots, "paths"))) {
+      # Approach shots only (from where the tee shot landed), 15 balls per club.
+      paths <- attr(shots, "paths")
+      paths <- paths[paths$step >= 1 & paths$ball <= 15, ]
+      p <- p + geom_path(data = paths,
+                         aes(x, y, group = interaction(club, ball), colour = club),
+                         linewidth = 0.4, alpha = 0.7)
+    }
+  }
+
+  p +
+    scale_colour_manual(values = club_colours, name = NULL) +
+    geom_point(data = h$markers, aes(x, y), fill = h$markers$colour,
+               shape = 21, size = 2.5, colour = "grey20") +
+    annotate("point", x = h$tee["x"], y = h$tee["y"], shape = 22, size = 3,
+             fill = "white", colour = "black") +
+    annotate("segment", x = h$pin["x"], xend = h$pin["x"],
+             y = h$pin["y"], yend = h$pin["y"] + 11, linewidth = 0.7) +
+    annotate("polygon", x = h$pin["x"] + c(0, 7, 0), y = h$pin["y"] + c(11, 9, 7),
+             fill = "#e53935", colour = NA) +
+    annotate("point", x = h$pin["x"], y = h$pin["y"], size = 1.2) +
+    coord_fixed(xlim = b$x, ylim = b$y, expand = FALSE) +
+    labs(x = "Yards from tee", y = "Yards left (+) / right (-)") +
+    theme_minimal(base_size = 13) +
+    theme(legend.position = "bottom") +
+    guides(colour = guide_legend(override.aes = list(size = 4, alpha = 1, linewidth = 1)))
 }
 
 
 # UI --------------------------------------------------------------------------
-ui <- fluidPage(
-  titlePanel("Golf hole simulator: Driver or 3 wood?"),
 
+compare_tab <- tabPanel(
+  "Driver vs 3 wood",
+  plotOutput("hole_plot", height = "380px", click = "hole_click"),
+  p(em("Click anywhere on the hole to see what a ball there is worth.",
+       "Flags at 100 (red), 150 (white) and 200 (blue) yards from the green.")),
+  uiOutput("click_info"),
+  h4("Results"),
+  uiOutput("verdict"),
+  tableOutput("summary_table"),
+  p(em("Each ball is played from the tee until it's on or near the green;",
+       "the short game and putting use tour-average expected strokes.",
+       "Approach scatter of 4.5% is calibrated to roughly match tour averages",
+       "(rounded estimates, not official data)."))
+)
+
+strategy_tab <- tabPanel(
+  "Best strategy",
+  br(),
+  p("Tries every club in the bag at aim points from 30 yards right to 30 yards left,",
+    "and finds the lowest expected score. Driver and 3 wood use your sidebar settings;",
+    "the other clubs use typical values."),
+  tableOutput("bag_table"),
+  fluidRow(
+    column(4, numericInput("strat_n", "Balls per option", 500, min = 200, max = 2000, step = 100)),
+    column(8, br(), actionButton("find_best", "Find best strategy", class = "btn-primary"))
+  ),
+  uiOutput("strat_verdict"),
+  plotOutput("strat_plot", height = "300px"),
+  plotOutput("strat_hole", height = "340px"),
+  tableOutput("strat_table"),
+  p(em("Every option uses the same random swings (\"common random numbers\"),",
+       "so the differences come from the strategy, not from luck."))
+)
+
+builder_tab <- tabPanel(
+  "Build a hole",
+  br(),
+  fluidRow(
+    column(
+      4,
+      fileInput("bg_image", "1. Screenshot of the hole (optional, PNG or JPG)",
+                accept = c(".png", ".jpg", ".jpeg")),
+      textInput("b_name", "Hole name", placeholder = "e.g. Home Course #7"),
+      fluidRow(
+        column(5, numericInput("b_par", "Par", 4, min = 3, max = 5)),
+        column(7, numericInput("b_yards", "Yards, tee to pin", NA, min = 50, max = 700))
+      ),
+      radioButtons("b_place", "2. What are you placing?",
+                   choices = c("Tee" = "tee", "Pin" = "pin", "Fairway" = "fairway",
+                               "Green" = "green", "Bunker" = "bunker", "Water" = "water",
+                               "Out-of-bounds area" = "ob", "Tree" = "tree")),
+      sliderInput("b_tree_r", "Tree size (radius, yards)", 3, 12, 6),
+      actionButton("b_finish", "Finish shape"),
+      actionButton("b_undo", "Undo"),
+      actionButton("b_clear", "Clear all"),
+      hr(),
+      actionButton("b_save", "3. Save hole", class = "btn-success"),
+      uiOutput("b_status")
+    ),
+    column(
+      8,
+      plotOutput("builder_plot", height = "560px", click = "builder_click"),
+      helpText(
+        "Click the tee, then the pin. For a shape, pick its type and click around",
+        "its edge point by point, then press Finish shape (switching type also",
+        "finishes it). Trees: one click per tree. Anything you don't draw is rough.",
+        "With a screenshot, type the scorecard yardage so the app knows the scale.",
+        "Without one, you're drawing in yards."
+      )
+    )
+  )
+)
+
+ui <- fluidPage(
+  titlePanel("Golf hole simulator"),
   sidebarLayout(
     sidebarPanel(
       width = 3,
-      selectInput("hole", "Hole", choices = names(holes)),
+      selectInput("hole", "Hole", choices = names(starting_holes)),
 
       h4("Driver"),
       sliderInput("driver_dist", "Average distance (yards)", 220, 320, 285, step = 5),
@@ -79,20 +220,9 @@ ui <- fluidPage(
       checkboxInput("show_map", "Show expected-strokes map", FALSE),
       actionButton("rehit", "Hit new shots", class = "btn-primary")
     ),
-
     mainPanel(
       width = 9,
-      plotOutput("hole_plot", height = "380px", click = "hole_click"),
-      p(em("Click anywhere on the hole to see what a ball there is worth.",
-           "Flags at 100 (red), 150 (white) and 200 (blue) yards from the green.")),
-      uiOutput("click_info"),
-      h4("Results"),
-      uiOutput("verdict"),
-      tableOutput("summary_table"),
-      p(em("Each ball is played from the tee until it's on or near the green;",
-           "the short game and putting use tour-average expected strokes.",
-           "Approach scatter of 4.5% is calibrated to roughly match tour averages",
-           "(rounded estimates, not official data)."))
+      tabsetPanel(id = "tabs", compare_tab, strategy_tab, builder_tab)
     )
   )
 )
@@ -101,7 +231,12 @@ ui <- fluidPage(
 # Server ----------------------------------------------------------------------
 server <- function(input, output, session) {
 
-  hole <- reactive(holes[[input$hole]])
+  # All holes (grows when you save a new one).
+  all_holes <- reactiveVal(starting_holes)
+  hole <- reactive({
+    req(input$hole %in% names(all_holes()))
+    all_holes()[[input$hole]]
+  })
 
   params <- reactive({
     p <- default_params
@@ -111,7 +246,8 @@ server <- function(input, output, session) {
     p
   })
 
-  # Re-simulate whenever an input changes or "Hit new shots" is clicked.
+  # ---- Tab 1: Driver vs 3 wood ----------------------------------------------
+
   shots <- reactive({
     input$rehit
     n <- max(100, min(5000, input$n_shots))
@@ -126,67 +262,13 @@ server <- function(input, output, session) {
     out
   })
 
-  grid <- reactive(strokes_grid(hole()))
-  trees_df <- reactive(tree_polygons(hole()$trees))
-
-  # The hole picture.
   output$hole_plot <- renderPlot({
-    h <- hole()
-    s <- shots()
-    b <- h$bounds
-
-    p <- ggplot() +
-      geom_blank(data = data.frame(x = b$x, y = b$y), aes(x, y)) +
-      annotation_raster(h$raster, xmin = b$x[1], xmax = b$x[2],
-                        ymin = b$y[1], ymax = b$y[2], interpolate = TRUE) +
-      geom_polygon(data = trees_df(), aes(x, y, group = id, fill = part),
-                   colour = NA, show.legend = FALSE) +
-      scale_fill_manual(values = c(canopy = "#2c5a22", highlight = "#3f7a31"))
-
-    if (input$show_map) {
-      p <- p +
-        map_layer(grid())
-    }
-
-    # Tee-shot landing spots (up to 300 per club, so the hole stays visible).
-    landings <- do.call(rbind, lapply(split(s, s$club), function(d) head(d, 300)))
-    p <- p + geom_point(data = landings, aes(tee_x, tee_y, colour = club),
-                        size = 0.8, alpha = 0.5)
-
-    if (input$show_paths) {
-      # Approach shots only (from where the tee shot landed), 15 balls per club.
-      paths <- attr(s, "paths")
-      paths <- paths[paths$step >= 1 & paths$ball <= 15, ]
-      p <- p + geom_path(data = paths,
-                         aes(x, y, group = interaction(club, ball), colour = club),
-                         linewidth = 0.4, alpha = 0.7)
-    }
-
-    p +
-      scale_colour_manual(values = club_colours, name = NULL) +
-      # Yardage markers.
-      geom_point(data = h$markers, aes(x, y), fill = h$markers$colour,
-                 shape = 21, size = 2.5, colour = "grey20") +
-      # Tee.
-      annotate("point", x = h$tee["x"], y = h$tee["y"], shape = 22, size = 3,
-               fill = "white", colour = "black") +
-      # Pin and flag.
-      annotate("segment", x = h$pin["x"], xend = h$pin["x"],
-               y = h$pin["y"], yend = h$pin["y"] + 11, linewidth = 0.7) +
-      annotate("polygon",
-               x = h$pin["x"] + c(0, 7, 0), y = h$pin["y"] + c(11, 9, 7),
-               fill = "#e53935", colour = NA) +
-      annotate("point", x = h$pin["x"], y = h$pin["y"], size = 1.2) +
-      coord_fixed(xlim = b$x, ylim = b$y, expand = FALSE) +
-      labs(x = "Yards from tee", y = "Yards left (+) / right (-)") +
-      theme_minimal(base_size = 13) +
-      theme(legend.position = "bottom") +
-      guides(colour = guide_legend(override.aes = list(size = 4, alpha = 1, linewidth = 1)))
+    map <- if (input$show_map) strokes_grid(hole()) else NULL
+    draw_hole(hole(), shots(), input$show_paths, map)
   })
 
   output$summary_table <- renderTable(summarise_shots(shots()), align = "l", digits = 0)
 
-  # Plain-English verdict.
   output$verdict <- renderUI({
     s <- shots()
     d <- s[s$club == "Driver", ]
@@ -207,7 +289,6 @@ server <- function(input, output, session) {
     HTML(paste0("<p style='font-size:16px'>", distances, "<br>", verdict, "</p>"))
   })
 
-  # Info about a clicked spot.
   output$click_info <- renderUI({
     click <- input$hole_click
     if (is.null(click)) return(NULL)
@@ -218,6 +299,234 @@ server <- function(input, output, session) {
     HTML(sprintf(
       "<p>Clicked spot: <b>%s</b>, %.0f yards from the pin. Tour players average <b>%.2f</b> strokes to finish from here.</p>",
       lie, yards, finish))
+  })
+
+  # ---- Tab 2: Best strategy -------------------------------------------------
+
+  bag <- reactive({
+    b <- default_bag
+    b[b$club == "Driver", c("distance", "sd_side")] <- c(input$driver_dist, input$driver_sd)
+    b[b$club == "3 wood", c("distance", "sd_side")] <- c(input$wood_dist, input$wood_sd)
+    b
+  })
+
+  output$bag_table <- renderTable({
+    b <- bag()
+    data.frame(Club = b$club, `Distance (yds)` = b$distance,
+               `Long/short scatter` = b$sd_distance, `Left/right scatter` = b$sd_side,
+               check.names = FALSE)
+  }, digits = 0)
+
+  strategy <- eventReactive(input$find_best, {
+    h <- hole()
+    withProgress(message = "Trying every club and aim...", value = 0, {
+      res <- find_best_strategy(h, bag(), n = input$strat_n, p = params(),
+                                progress = function(step) incProgress(step))
+    })
+    list(hole = h, results = res, best = best_per_club(res))
+  })
+
+  output$strat_verdict <- renderUI({
+    st <- strategy()
+    top <- st$best[1, ]
+    second <- st$best[2, ]
+    aim_text <- function(a) if (a == 0) "straight at the middle" else
+      sprintf("%d yards %s", abs(a), if (a > 0) "left" else "right")
+    HTML(sprintf(
+      "<p style='font-size:16px'>On <b>%s</b>, the best tee shot is <b>%s, aimed %s</b>: expected score <b>%.2f</b>, leaving about %.0f yards in.<br>Next best: %s aimed %s (%.2f).</p>",
+      st$hole$name, top$club, aim_text(top$aim), top$expected_score, top$approach_yards,
+      second$club, aim_text(second$aim), second$expected_score))
+  })
+
+  output$strat_plot <- renderPlot({
+    st <- strategy()
+    ggplot(st$results, aes(aim, expected_score, colour = club)) +
+      geom_line(linewidth = 1) +
+      geom_point(data = st$best, size = 3) +
+      scale_colour_manual(values = line_colours, name = NULL) +
+      scale_x_continuous(breaks = seq(-30, 30, 10),
+                         labels = function(a) ifelse(a == 0, "0", ifelse(a > 0, paste(a, "L"), paste(-a, "R")))) +
+      labs(x = "Aim (yards right / left of centre)", y = "Expected score",
+           title = "Expected score by club and aim (lower is better; dots = best aim)") +
+      theme_minimal(base_size = 13) +
+      theme(legend.position = "right")
+  })
+
+  # The winning strategy drawn on the hole.
+  output$strat_hole <- renderPlot({
+    st <- strategy()
+    top <- st$best[1, ]
+    b <- bag()
+    club <- b[b$club == as.character(top$club), ]
+    set.seed(2024)
+    s <- simulate_hole(club$club, club$distance, club$sd_distance, club$sd_side,
+                       st$hole, n = 500, aim = top$aim, p = params())
+    draw_hole(st$hole, s, show_paths = TRUE) +
+      ggtitle(sprintf("Best option: %s, aim %+d yards", top$club, top$aim))
+  })
+
+  output$strat_table <- renderTable({
+    best <- strategy()$best
+    data.frame(Club = best$club,
+               `Best aim` = ifelse(best$aim == 0, "Centre",
+                                   ifelse(best$aim > 0, paste(best$aim, "yds left"), paste(-best$aim, "yds right"))),
+               `Expected score` = sprintf("%.2f", best$expected_score),
+               `Approach left (yds)` = round(best$approach_yards),
+               `Fairway hit %` = round(best$fairway_pct),
+               check.names = FALSE)
+  }, digits = 0)
+
+  # ---- Tab 3: Build a hole ---------------------------------------------------
+
+  drawing <- reactiveValues(
+    tee = NULL, pin = NULL, shapes = list(),
+    current = data.frame(x = numeric(0), y = numeric(0)), current_type = NULL,
+    trees = data.frame(x = numeric(0), y = numeric(0), r = numeric(0)),
+    history = character(0), status = NULL
+  )
+
+  bg <- reactive({
+    f <- input$bg_image
+    if (is.null(f)) return(NULL)
+    tryCatch(read_hole_image(f$datapath, f$name), error = function(e) NULL)
+  })
+
+  # Close the shape being drawn (needs at least 3 points).
+  finish_current <- function() {
+    if (nrow(drawing$current) >= 3) {
+      drawing$shapes[[length(drawing$shapes) + 1]] <-
+        list(type = drawing$current_type, x = drawing$current$x, y = drawing$current$y)
+      drawing$history <- c(drawing$history, "shape")
+    }
+    drawing$current <- data.frame(x = numeric(0), y = numeric(0))
+    drawing$current_type <- NULL
+  }
+
+  observeEvent(input$builder_click, {
+    pt <- c(input$builder_click$x, input$builder_click$y)
+    type <- input$b_place
+    if (type == "tee") {
+      drawing$tee <- pt
+    } else if (type == "pin") {
+      drawing$pin <- pt
+    } else if (type == "tree") {
+      drawing$trees <- rbind(drawing$trees, data.frame(x = pt[1], y = pt[2], r = input$b_tree_r))
+      drawing$history <- c(drawing$history, "tree")
+    } else {
+      drawing$current <- rbind(drawing$current, data.frame(x = pt[1], y = pt[2]))
+      drawing$current_type <- type
+    }
+  })
+
+  observeEvent(input$b_place, finish_current())
+  observeEvent(input$b_finish, finish_current())
+
+  observeEvent(input$b_undo, {
+    if (nrow(drawing$current) > 0) {
+      drawing$current <- head(drawing$current, -1)
+    } else if (length(drawing$history) > 0) {
+      last <- tail(drawing$history, 1)
+      if (last == "shape") drawing$shapes <- head(drawing$shapes, -1)
+      if (last == "tree")  drawing$trees  <- head(drawing$trees, -1)
+      drawing$history <- head(drawing$history, -1)
+    }
+  })
+
+  observeEvent(input$b_clear, {
+    drawing$tee <- NULL; drawing$pin <- NULL; drawing$shapes <- list()
+    drawing$current <- data.frame(x = numeric(0), y = numeric(0))
+    drawing$trees <- data.frame(x = numeric(0), y = numeric(0), r = numeric(0))
+    drawing$history <- character(0); drawing$status <- NULL
+  })
+
+  observeEvent(input$b_save, {
+    finish_current()
+    if (!is.null(bg()) && is.na(input$b_yards)) {
+      drawing$status <- list(ok = FALSE, msg = "With a screenshot, enter the yardage (tee to pin) so the app knows the scale.")
+      return()
+    }
+    res <- drawing_to_spec(input$b_name, input$b_par, input$b_yards,
+                           drawing$tee, drawing$pin, drawing$shapes, drawing$trees)
+    if (!is.null(res$error)) {
+      drawing$status <- list(ok = FALSE, msg = res$error)
+      return()
+    }
+    path <- save_spec(res$spec)
+    new_hole <- hole_from_spec(res$spec)
+    holes <- all_holes()
+    holes <- holes[vapply(holes, function(h) h$name != new_hole$name, logical(1))]  # replace same name
+    holes <- name_holes(c(holes, list(new_hole)))
+    all_holes(holes)
+    updateSelectInput(session, "hole", choices = names(holes), selected = hole_label(new_hole))
+    drawing$status <- list(ok = TRUE, msg = sprintf(
+      "Saved to %s (%d yards). It's now selected in the Hole list: open the other tabs to play it.",
+      path, new_hole$yards))
+  })
+
+  output$b_status <- renderUI({
+    s <- drawing$status
+    if (is.null(s)) return(NULL)
+    tags$p(style = paste0("margin-top:10px; color:", if (s$ok) "#2e7d32" else "#c62828"), s$msg)
+  })
+
+  output$builder_plot <- renderPlot({
+    img <- bg()
+    if (!is.null(img)) {
+      w <- dim(img)[2]; h <- dim(img)[1]
+      p <- ggplot() +
+        geom_blank(data = data.frame(x = c(0, w), y = c(0, h)), aes(x, y)) +
+        annotation_raster(img, xmin = 0, xmax = w, ymin = 0, ymax = h) +
+        coord_fixed(xlim = c(0, w), ylim = c(0, h), expand = FALSE) +
+        labs(x = "pixels", y = "pixels")
+      tree_size <- 3
+    } else {
+      len <- max(500, ifelse(is.na(input$b_yards), 0, input$b_yards) + 60)
+      p <- ggplot() +
+        geom_blank(data = data.frame(x = c(-20, len), y = c(-100, 100)), aes(x, y)) +
+        coord_fixed(xlim = c(-20, len), ylim = c(-100, 100), expand = FALSE) +
+        scale_x_continuous(breaks = seq(0, len, 50)) +
+        labs(x = "Yards (tee at 0)", y = "Yards left (+) / right (-)") +
+        theme(panel.background = element_rect(fill = "#4b8a35"),
+              panel.grid.major = element_line(colour = "#5e9c47"),
+              panel.grid.minor = element_blank())
+      tree_size <- 3
+    }
+
+    if (length(drawing$shapes) > 0) {
+      shapes <- do.call(rbind, lapply(seq_along(drawing$shapes), function(i) {
+        s <- drawing$shapes[[i]]
+        data.frame(id = i, type = s$type, x = s$x, y = s$y)
+      }))
+      p <- p + geom_polygon(data = shapes, aes(x, y, group = id, fill = type),
+                            colour = "black", linewidth = 0.3, alpha = 0.6) +
+        scale_fill_manual(values = builder_colours, name = NULL)
+    }
+    if (nrow(drawing$trees) > 0) {
+      p <- p + geom_point(data = drawing$trees, aes(x, y), shape = 21, size = tree_size + 2,
+                          fill = "#2c5a22", colour = "black")
+    }
+    if (nrow(drawing$current) > 0) {
+      p <- p + geom_path(data = drawing$current, aes(x, y), colour = "#e53935", linewidth = 0.8) +
+        geom_point(data = drawing$current, aes(x, y), colour = "#e53935", size = 2)
+    }
+    if (!is.null(drawing$tee)) {
+      p <- p + annotate("point", x = drawing$tee[1], y = drawing$tee[2], shape = 22,
+                        size = 5, fill = "white", colour = "black") +
+        annotate("text", x = drawing$tee[1], y = drawing$tee[2], label = "TEE",
+                 vjust = -1.4, fontface = "bold", colour = "white")
+    }
+    if (!is.null(drawing$pin)) {
+      p <- p + annotate("point", x = drawing$pin[1], y = drawing$pin[2], shape = 24,
+                        size = 4, fill = "#e53935", colour = "black") +
+        annotate("text", x = drawing$pin[1], y = drawing$pin[2], label = "PIN",
+                 vjust = -1.4, fontface = "bold", colour = "white")
+    }
+    if (!is.null(drawing$tee) && !is.null(drawing$pin)) {
+      p <- p + annotate("segment", x = drawing$tee[1], y = drawing$tee[2],
+                        xend = drawing$pin[1], yend = drawing$pin[2],
+                        linetype = "dashed", colour = "white")
+    }
+    p + theme(legend.position = "bottom")
   })
 }
 

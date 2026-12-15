@@ -9,3 +9,6 @@ Rplots.pdf
 
 # Claude Code local settings
 .claude/
+
+# Hole screenshots (map imagery usually can't be republished)
+screenshots/

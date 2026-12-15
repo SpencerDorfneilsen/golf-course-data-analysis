@@ -103,7 +103,8 @@ build_hole <- function(name, par, pin, centre_fn, shapes, trees, bounds,
     trees     = trees,
     bounds    = bounds,
     # If a ball is inside two shapes, the earlier type in this list wins.
-    priority  = c("water", "green", "fringe", "bunker", "trees", "tee", "fairway"),
+    # "ob" = an out-of-bounds area you drew (e.g. over a road or houses).
+    priority  = c("ob", "water", "green", "fringe", "bunker", "trees", "tee", "fairway"),
     yards     = round(sqrt(sum((pin - tee)^2)))
   )
   # Yardage markers: 100 (red), 150 (white), 200 (blue) yards from the green.
@@ -234,7 +235,7 @@ classify_lie <- function(x, y, hole) {
     for (shape_id in unique(hole$shapes$id[hole$shapes$type == surface])) {
       s <- hole$shapes[hole$shapes$id == shape_id, ]
       hit <- !decided & point_in_polygon(x, y, s$x, s$y)
-      lie[hit] <- surface
+      lie[hit] <- if (surface == "ob") "OB" else surface
       decided <- decided | hit
     }
   }
@@ -302,7 +303,9 @@ hit_toward_pin <- function(x, y, lie, hole, p) {
   dx <- hole$pin["x"] - x
   dy <- hole$pin["y"] - y
   d  <- sqrt(dx^2 + dy^2)
-  planned <- pmin(d, max_reach[lie])
+  reach <- max_reach[lie]
+  reach[is.na(reach)] <- max_reach[["fairway"]]   # safety net for any other lie
+  planned <- pmin(d, reach)
 
   # Standard deviation of the miss grows with the length of the shot.
   sd <- p$approach_scatter * planned * scatter_multiplier(lie, p)
@@ -409,7 +412,12 @@ simulate_hole <- function(club_name, distance, sd_distance, sd_side, hole,
     y[ob] <- rnorm(length(ob), hole$tee["y"] + aim, sd_side)
     lie[ob] <- classify_lie(x[ob], y[ob], hole)
   }
+  # Still OB after 3 tries (very rare): play the next shot from the tee.
+  still_ob <- lie == "OB"
+  x[still_ob] <- hole$tee["x"]; y[still_ob] <- hole$tee["y"]; lie[still_ob] <- "tee"
+
   tee_lie <- lie   # where the tee shot finished (before any water drop)
+  tee_lie[still_ob] <- "OB"
 
   wet <- lie == "water"
   if (any(wet)) {
@@ -435,6 +443,7 @@ simulate_hole <- function(club_name, distance, sd_distance, sd_side, hole,
 
   # Paths for drawing: tee -> tee-shot landing -> each later shot.
   ids <- seq_len(min(track, n))
+  if (length(ids) == 0) return(shots)   # no paths wanted
   start <- data.frame(ball = ids, x = unname(hole$tee["x"]), y = unname(hole$tee["y"]), step = 0)
   first <- data.frame(ball = ids, x = tee_x[ids], y = tee_y[ids], step = 1)
   later <- result$path
@@ -504,4 +513,49 @@ strokes_grid <- function(hole, step = 2) {
   grid$lie <- classify_lie(grid$x, grid$y, hole)
   grid$strokes <- strokes_to_finish(grid$x, grid$y, grid$lie, hole)
   grid
+}
+
+
+# 8. Finding the best strategy ------------------------------------------------
+
+# A bag of tee-shot clubs: average distance, and scatter (sd) in yards.
+# Shorter clubs go less far but scatter less, so they're more accurate.
+default_bag <- data.frame(
+  club        = c("Driver", "3 wood", "Hybrid", "5 iron", "7 iron"),
+  distance    = c(285,      255,      230,      200,      175),
+  sd_distance = c(12,       10,       9,        8,        7),
+  sd_side     = c(16,       11,       9,        7,        6)
+)
+
+# Try every club in the bag at every aim point and record the average score.
+# set.seed() before each run gives every option the SAME random "swings"
+# ("common random numbers"), so differences come from the strategy, not luck.
+find_best_strategy <- function(hole, bag = default_bag, aims = seq(-30, 30, by = 5),
+                               n = 500, p = default_params, progress = NULL) {
+  results <- list()
+  total <- nrow(bag) * length(aims)
+  for (i in seq_len(nrow(bag))) {
+    for (aim in aims) {
+      set.seed(2024)
+      s <- simulate_hole(bag$club[i], bag$distance[i], bag$sd_distance[i],
+                         bag$sd_side[i], hole, n = n, aim = aim, p = p, track = 0)
+      in_play <- !(s$tee_lie %in% c("water", "OB"))
+      results[[length(results) + 1]] <- data.frame(
+        club = bag$club[i], aim = aim,
+        expected_score = mean(s$score),
+        approach_yards = mean(s$approach_yards[in_play]),
+        fairway_pct = 100 * mean(s$tee_lie == "fairway")
+      )
+      if (!is.null(progress)) progress(1 / total)
+    }
+  }
+  out <- do.call(rbind, results)
+  out$club <- factor(out$club, levels = bag$club)
+  out
+}
+
+# The best aim for each club, best club first.
+best_per_club <- function(results) {
+  best <- do.call(rbind, lapply(split(results, results$club), function(d) d[which.min(d$expected_score), ]))
+  best[order(best$expected_score), ]
 }

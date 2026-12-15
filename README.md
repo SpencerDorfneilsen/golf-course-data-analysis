@@ -30,7 +30,22 @@ You can:
 
 Results per club: expected score, approach distance left, fairways hit, greens in regulation, proximity to the hole, and trouble off the tee.
 
-**Run it:** open `app.R` in RStudio and click **Run App**. It needs the `shiny` package: `install.packages("shiny")`.
+### Best strategy
+
+The **Best strategy** tab tries five clubs (Driver, 3 wood, hybrid, 5 iron, 7 iron) at aim points from 30 yards right to 30 yards left, and finds the combination with the lowest expected score. It shows a chart of expected score by aim for each club and draws the winning strategy on the hole.
+
+### Build your own hole
+
+The **Build a hole** tab lets you draw a hole, or trace a real one:
+
+1. Take a satellite screenshot of a real hole (e.g. from Google Maps) and upload it. Or skip this and draw on a blank grid in yards.
+2. Type the hole's name, par and scorecard yardage (tee to pin).
+3. Click the tee and the pin, then trace the fairway, green, bunkers, water and out-of-bounds areas point by point. Add trees with one click each.
+4. Save. The app uses the yardage to work out the scale, turns the hole so the tee-to-pin line runs left to right, and saves it to `holes/` as a `.json` file. It then appears in the Hole list.
+
+Only the traced shapes are saved, not the screenshot. Keep screenshots in the `screenshots/` folder, which git ignores, because map imagery usually can't be republished.
+
+**Run it:** open `app.R` in RStudio and click **Run App**. It needs a few packages: `install.packages(c("shiny", "png", "jpeg", "jsonlite"))`.
 
 **Calibration:** the approach scatter was tuned so that a simulated approach from the fairway averages about the same as the tour baseline (130 yds: 2.90 simulated vs 2.88 baseline; 176 yds: 3.05 vs 3.06). The baseline values are rounded estimates in the spirit of the published PGA Tour strokes-gained data, not official numbers.
 
@@ -50,6 +65,8 @@ Results per club: expected score, approach distance left, fairways hit, greens i
 |---|---|
 | `app.R` | The hole simulator app (layout and interactivity) |
 | `R/hole_model.R` | The simulator's model: hole designs, shot-by-shot simulation, expected strokes |
+| `R/hole_builder.R` | Turns a drawn or traced hole into a playable one; saves and loads `holes/*.json` |
+| `holes/` | Holes you've built (created when you save your first one) |
 | `R/01_scrape_masters.R` | Scrapes the champions table from Wikipedia with `rvest`, cleans it, and saves `data/masters_champions.csv` |
 | `R/02_explore_masters.R` | Summarizes the data and makes the chart in `output/` |
 
@@ -67,5 +84,5 @@ Results per club: expected score, approach distance left, fairways hit, greens i
 
 - Add the other three majors (PGA Championship, U.S. Open, The Open)
 - Compare winners' ages over time
-- Simulator: par 3s and par 5s (with lay-ups), wind, a "skill level" setting
+- Simulator: smarter par 5 lay-ups, wind, a "skill level" setting, editing saved holes
 - Add my own round data
