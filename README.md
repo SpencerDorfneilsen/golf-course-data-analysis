@@ -1,9 +1,10 @@
 # Golf Course Data Analysis
 
-A beginner R project analyzing golf data, in two parts:
+A beginner R project analyzing golf data, in three parts:
 
 1. **Hole simulator** (an interactive Shiny app): which club should you hit off the tee, and where should you aim, for *your* game?
-2. **Masters history**: how have winning scores changed since 1934?
+2. **Round tracker** (in the same app): log real rounds shot by shot and see where you gain and lose strokes.
+3. **Masters history**: how have winning scores changed since 1934?
 
 ## 1. Hole simulator: which club, and where to aim?
 
@@ -59,7 +60,35 @@ Only the traced shapes are saved, not the screenshot. Keep screenshots in the `s
 
 **Calibration:** the approach scatter was tuned so that a simulated approach from the fairway averages about the same as the tour baseline (130 yds: 2.90 simulated vs 2.88 baseline; 176 yds: 3.05 vs 3.06). The baseline values are rounded estimates in the spirit of the published PGA Tour strokes-gained data, not official numbers.
 
-## 2. Masters history
+## 2. Round tracker: strokes gained
+
+![My stats](output/stats_screenshot.jpg)
+
+**Log a round** with one line per hole in a quick shorthand:
+
+```
+1 par4: T410 F152 G24 G3
+2 par3: T175 S12 G6
+3 par5: T530 R250P F95 G12 G2
+```
+
+Each shot is a letter for where it was hit from (**T**ee, **F**airway, **R**ough, **S**and, **X** recovery, **G**reen), followed by the distance to the hole: yards, or feet on the green. **P** after a shot adds a penalty stroke. The last shot is assumed holed. The app checks every line as you type and shows the round hole by hole before you save. Rounds are saved as tidy shot-level CSV files in `rounds/`.
+
+**My stats** calculates **strokes gained** for every shot:
+
+> strokes gained = expected strokes before the shot − expected strokes after it − 1 − penalty strokes
+
+You choose who to compare against (tour pro, scratch, or a 10, 20 or 30 handicap). It shows:
+- strokes gained per 18 holes off the tee, on approach, around the green and putting, with your biggest strength and weakness
+- a round-by-round trend chart
+- strokes gained by distance (e.g. putts from 3–6 ft, approaches from 150–200 yds)
+- your 10 costliest shots
+
+Five **made-up example rounds** (in `examples/rounds/`) let you try it before logging your own. They switch off by default once you've saved a round.
+
+**Amateur benchmarks:** for players below tour level, expected strokes are the tour baseline plus extra strokes that grow with distance (a 10 handicap needs about 0.85 more strokes than a pro from 450 yards, and fewer from closer in), plus a putting multiplier. For example, from a 400-yard tee: tour 4.00, 10 handicap 4.78, 30 handicap 5.92. These are rough estimates aimed at published amateur averages. The simulator uses the same model.
+
+## 3. Masters history
 
 ![Masters winning scores](output/masters_winning_scores.png)
 
@@ -77,15 +106,22 @@ Only the traced shapes are saved, not the screenshot. Keep screenshots in the `s
 | `R/hole_model.R` | The simulator's model: hole designs, shot-by-shot simulation, expected strokes |
 | `R/player.R` | Skill levels, typical bags, and saving/loading player profiles in `profiles/` |
 | `R/hole_builder.R` | Turns a drawn or traced hole into a playable one; saves and loads `holes/*.json` |
-| `holes/` | Holes you've built (created when you save your first one) |
-| `R/01_scrape_masters.R` | Scrapes the champions table from Wikipedia with `rvest`, cleans it, and saves `data/masters_champions.csv` |
-| `R/02_explore_masters.R` | Summarizes the data and makes the chart in `output/` |
+| `R/rounds.R` | Reads the round shorthand, calculates strokes gained, saves and loads rounds |
+| `holes/`, `profiles/`, `rounds/` | Your saved holes, players and rounds (created when you save the first one) |
+| `examples/rounds/` | Made-up example rounds for trying the stats page |
+| `tests/` | Automated tests (run with `Rscript tests/run_tests.R`) |
+| `masters/01_scrape_masters.R` | Scrapes the champions table from Wikipedia with `rvest`, cleans it, and saves `data/masters_champions.csv` |
+| `masters/02_explore_masters.R` | Summarizes the data and makes the chart in `output/` |
+
+The Masters scripts live in `masters/` rather than `R/`, because Shiny automatically runs every file in `R/` when the app starts.
 
 ## How to run it
 
 1. Open `golf-analysis.Rproj` in RStudio.
-2. Install the packages once: `install.packages(c("rvest", "dplyr", "readr", "ggplot2"))`
-3. Source `R/01_scrape_masters.R`, then `R/02_explore_masters.R`.
+2. Install the packages once: `install.packages(c("shiny", "ggplot2", "png", "jpeg", "jsonlite", "testthat", "rvest", "dplyr", "readr"))`
+3. **App:** open `app.R` and click **Run App**.
+4. **Masters analysis:** source `masters/01_scrape_masters.R`, then `masters/02_explore_masters.R`.
+5. **Tests:** run `Rscript tests/run_tests.R` from the project folder.
 
 ## Data source
 
@@ -95,5 +131,5 @@ Only the traced shapes are saved, not the screenshot. Keep screenshots in the `s
 
 - Add the other three majors (PGA Championship, U.S. Open, The Open)
 - Compare winners' ages over time
-- Simulator: smarter par 5 lay-ups, wind, a "skill level" setting, editing saved holes
-- Add my own round data
+- Simulator: smarter par 5 lay-ups, wind, editing saved holes
+- Round tracker: link rounds to built holes, club used per shot, import launch monitor data

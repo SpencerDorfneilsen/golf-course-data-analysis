@@ -11,7 +11,9 @@
 #     straight down the x axis, the way the simulator expects.
 # -----------------------------------------------------------------------------
 
-library(jsonlite)  # reads and writes .json files
+# Uses the jsonlite package (jsonlite::read_json / write_json) to save holes.
+# We call it with jsonlite:: instead of library(jsonlite), because jsonlite
+# has its own validate() that would hide Shiny's validate().
 
 HOLES_DIR <- "holes"
 
@@ -123,14 +125,14 @@ hole_file_name <- function(name) {
 save_spec <- function(spec) {
   dir.create(HOLES_DIR, showWarnings = FALSE)
   path <- hole_file_name(spec$name)
-  write_json(spec, path, auto_unbox = TRUE, pretty = TRUE, digits = NA)
+  jsonlite::write_json(spec, path, auto_unbox = TRUE, pretty = TRUE, digits = NA)
   path
 }
 
 load_saved_holes <- function() {
   files <- list.files(HOLES_DIR, pattern = "\\.json$", full.names = TRUE)
   holes <- lapply(files, function(f) {
-    tryCatch(hole_from_spec(read_json(f, simplifyVector = FALSE)),
+    tryCatch(hole_from_spec(jsonlite::read_json(f, simplifyVector = FALSE)),
              error = function(e) { message("Couldn't load ", f, ": ", conditionMessage(e)); NULL })
   })
   Filter(Negate(is.null), holes)

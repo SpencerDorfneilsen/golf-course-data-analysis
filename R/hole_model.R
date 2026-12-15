@@ -29,9 +29,9 @@
 # From the FAIRWAY: yards to the hole -> expected strokes to finish.
 fairway_baseline <- data.frame(
   yards   = c(10,   20,   40,   60,   80,   100,  120,  140,  160,  180,
-              200,  220,  240,  260,  300,  350,  400,  450),
+              200,  220,  240,  260,  300,  350,  400,  450,  500,  550,  600),
   strokes = c(2.18, 2.40, 2.60, 2.70, 2.75, 2.80, 2.85, 2.91, 2.98, 3.08,
-              3.19, 3.32, 3.45, 3.58, 3.75, 3.90, 4.00, 4.15)
+              3.19, 3.32, 3.45, 3.58, 3.75, 3.90, 4.00, 4.15, 4.40, 4.60, 4.80)
 )
 
 # On the GREEN: feet to the hole -> expected putts.
@@ -49,6 +49,16 @@ fairway_strokes <- function(yards) {
 }
 putts_expected <- function(feet) {
   approx(green_baseline$feet, green_baseline$strokes, xout = feet, rule = 2)$y
+}
+
+# Expected strokes from the grass for a player of any skill:
+#   tour average + grass_extra * share
+# grass_extra is how many MORE strokes than a tour pro the player needs
+# from 450 yards. Closer to the hole the gap shrinks (fewer shots left to
+# go wrong), but never below a quarter of it (chipping still costs).
+grass_strokes <- function(yards, p = default_params) {
+  share <- 0.25 + 0.75 * pmin(yards, 450) / 450
+  fairway_strokes(yards) + p$grass_extra * share
 }
 
 # Extra strokes, compared with the fairway, for finishing from other lies.
@@ -253,14 +263,15 @@ yards_to_pin <- function(x, y, hole) {
 
 # 5. Expected strokes to finish (short game and the colour map) ---------------
 
-# p carries the player's skill: putt_mult and short_mult stretch the tour
-# numbers for a less skilled player (e.g. 1.15 = 15% more strokes beyond the
-# last one), and lie_penalty is the extra cost of each lie.
+# p carries the player's skill: putt_mult stretches the tour putting numbers
+# (e.g. 1.15 = 15% more putts beyond the last one), grass_extra adds strokes
+# from off the green (see grass_strokes), and lie_penalty is the extra cost
+# of each lie.
 strokes_to_finish <- function(x, y, lie, hole, p = default_params) {
   d <- unname(yards_to_pin(x, y, hole))
   out <- rep(NA_real_, length(x))
   putts <- function(feet) 1 + (putts_expected(feet) - 1) * p$putt_mult
-  from_grass <- function(yards) 1 + (fairway_strokes(yards) - 1) * p$short_mult
+  from_grass <- function(yards) grass_strokes(yards, p)
 
   on_green <- lie == "green"
   out[on_green] <- putts(d[on_green] * 3)               # yards -> feet
@@ -294,7 +305,7 @@ default_params <- list(
   bunker_mult = 2.0,        # same for fairway bunkers
   trees_mult  = 2.5,        # same for punching out of trees
   putt_mult   = 1,          # tour-level putting
-  short_mult  = 1,          # tour-level short game
+  grass_extra = 0,          # tour-level everywhere off the green
   lie_penalty = lie_penalty,
   max_reach   = max_reach
 )

@@ -3,11 +3,13 @@
 # How to run: open this file in RStudio and click "Run App" (top right of the
 # editor). The app opens in a new window.
 #
-# Four tabs:
+# Tabs:
 #   Compare clubs : simulate a hole with two of your clubs and compare them
 #   Best strategy : try every club in your bag at every aim point
 #   My bag        : your skill level and club distances, saved as a profile
 #   Build a hole  : draw your own hole (or trace a real one) and save it
+#   Log a round   : enter a real round, shot by shot
+#   My stats      : strokes gained from your real rounds
 #
 # A Shiny app has two parts:
 #   ui     = what you SEE (sliders, buttons, pictures, tables)
@@ -22,6 +24,7 @@ library(ggplot2)
 source("R/hole_model.R")    # the model: holes, shots, scoring, strategy
 source("R/hole_builder.R")  # drawing your own holes, saving and loading
 source("R/player.R")        # skill levels, bags and player profiles
+source("R/rounds.R")        # logging rounds and strokes gained
 
 starting_players <- load_players()
 
@@ -237,6 +240,74 @@ builder_tab <- tabPanel(
   )
 )
 
+round_example <- paste(
+  "1 par4: T410 F152 G24 G3",
+  "2 par3: T175 S12 G6",
+  "3 par5: T530 R250P F95 G12 G2",
+  sep = "\n")
+
+log_tab <- tabPanel(
+  "Log a round",
+  br(),
+  fluidRow(
+    column(
+      5,
+      fluidRow(
+        column(6, dateInput("r_date", "Date", value = Sys.Date())),
+        column(6, textInput("r_course", "Course", placeholder = "e.g. Home Course"))
+      ),
+      textAreaInput("r_text", "Shots: one line per hole", rows = 16, width = "100%",
+                    placeholder = round_example),
+      actionButton("r_save", "Save round", class = "btn-success"),
+      uiOutput("r_status"),
+      hr(),
+      h5("How to write a hole"),
+      tags$pre(round_example),
+      helpText(
+        "Start each line with the hole number and par. Then, for every shot, a letter",
+        "for where it was hit FROM and its distance to the hole:",
+        tags$b("T"), "tee,", tags$b("F"), "fairway,", tags$b("R"), "rough,",
+        tags$b("S"), "sand,", tags$b("X"), "recovery (trees etc.),",
+        tags$b("G"), "green (distance in FEET; everything else in yards).",
+        "Add", tags$b("P"), "after a shot for each penalty stroke it caused (water, OB).",
+        "The last shot on each line is assumed to be holed."
+      )
+    ),
+    column(
+      7,
+      h4("Check"),
+      uiOutput("r_errors"),
+      uiOutput("r_total"),
+      tableOutput("r_preview")
+    )
+  )
+)
+
+stats_tab <- tabPanel(
+  "My stats",
+  br(),
+  fluidRow(
+    column(4, selectInput("sg_bench", "Compare me with", skill_levels$level, selected = "10 handicap")),
+    column(8, br(), checkboxInput("sg_examples", "Include example rounds (made up, for trying the app)",
+                                  value = length(list.files(ROUNDS_DIR, pattern = "\\.csv$")) == 0))
+  ),
+  uiOutput("sg_headline"),
+  fluidRow(
+    column(6, plotOutput("sg_bar", height = "280px")),
+    column(6, plotOutput("sg_trend", height = "280px"))
+  ),
+  h4("Rounds"),
+  tableOutput("sg_rounds"),
+  h4("Strokes gained by distance"),
+  helpText("Average strokes gained per shot, and how many shots, for each kind of shot."),
+  tableOutput("sg_bands"),
+  h4("Your 10 costliest shots"),
+  tableOutput("sg_worst"),
+  p(em("Strokes gained = expected strokes before a shot, minus expected strokes after it,",
+       "minus 1. Positive = better than the benchmark golfer. Amateur benchmarks are",
+       "rough estimates scaled from tour averages."))
+)
+
 ui <- fluidPage(
   titlePanel("Golf hole simulator"),
   sidebarLayout(
@@ -260,7 +331,7 @@ ui <- fluidPage(
     ),
     mainPanel(
       width = 9,
-      tabsetPanel(id = "tabs", compare_tab, strategy_tab, bag_tab, builder_tab)
+      tabsetPanel(id = "tabs", compare_tab, strategy_tab, bag_tab, builder_tab, log_tab, stats_tab)
     )
   )
 )
@@ -636,6 +707,165 @@ server <- function(input, output, session) {
                         linetype = "dashed", colour = "white")
     }
     p + theme(legend.position = "bottom")
+  })
+  # ---- Tab 5: Log a round -----------------------------------------------------
+
+  rounds_version <- reactiveVal(0)   # bumped after saving, so stats reload
+
+  parsed_round <- reactive(parse_round_text(input$r_text))
+
+  describe_shot <- function(lie, distance) {
+    unit <- ifelse(lie == "green", "ft", "yds")
+    sprintf("%s %s %s", tools::toTitleCase(lie), format(distance), unit)
+  }
+
+  output$r_errors <- renderUI({
+    errs <- parsed_round()$errors
+    if (length(errs) == 0) return(NULL)
+    tags$div(style = "color:#c62828", tags$b("Fix these lines:"), tags$ul(lapply(errs, tags$li)))
+  })
+
+  output$r_total <- renderUI({
+    sc <- hole_scores(parsed_round()$shots)
+    if (nrow(sc) == 0) return(helpText("Start typing on the left and your round appears here."))
+    diff <- sum(sc$score) - sum(sc$par)
+    tags$p(style = "font-size:16px", sprintf("%d holes: %d strokes (%s)", nrow(sc), sum(sc$score),
+                                             if (diff == 0) "even par" else sprintf("%+d", diff)))
+  })
+
+  output$r_preview <- renderTable({
+    shots <- parsed_round()$shots
+    if (nrow(shots) == 0) return(NULL)
+    sc <- hole_scores(shots)
+    sc$`To par` <- sprintf("%+d", sc$score - sc$par)
+    sc$Shots <- vapply(sc$hole, function(h) {
+      d <- shots[shots$hole == h, ]
+      paste0(paste(paste0(describe_shot(d$lie, d$distance), ifelse(d$penalty > 0, " (+penalty)", "")),
+                   collapse = " → "), " → holed")
+    }, "")
+    names(sc)[1:3] <- c("Hole", "Par", "Score")
+    sc
+  })
+
+  observeEvent(input$r_save, {
+    r <- parsed_round()
+    msg <- NULL
+    if (length(r$errors) > 0) msg <- "Fix the lines marked in red first."
+    else if (nrow(r$shots) == 0) msg <- "Enter at least one hole."
+    else if (!nzchar(trimws(input$r_course))) msg <- "Enter the course name."
+    if (!is.null(msg)) {
+      output$r_status <- renderUI(tags$p(style = "color:#c62828; margin-top:10px", msg))
+      return()
+    }
+    path <- save_round(r$shots, input$r_date, trimws(input$r_course))
+    updateTextAreaInput(session, "r_text", value = "")
+    rounds_version(rounds_version() + 1)
+    output$r_status <- renderUI(tags$p(style = "color:#2e7d32; margin-top:10px",
+      sprintf("Saved to %s. See it in the My stats tab.", path)))
+  })
+
+  # ---- Tab 6: My stats ------------------------------------------------------------
+
+  all_shots <- reactive({
+    rounds_version()
+    load_rounds(include_examples = input$sg_examples)
+  })
+
+  sg_shots <- reactive({
+    s <- all_shots()
+    validate(need(!is.null(s), "No rounds yet. Log one in the Log a round tab, or tick 'Include example rounds'."))
+    add_strokes_gained(s, benchmark_params(input$sg_bench))
+  })
+
+  sg_rounds <- reactive(round_summary(sg_shots(), rounds_index(all_shots())))
+
+  # Strokes gained per 18 holes, so 9-hole and partial rounds count fairly.
+  per_18 <- function(rs, cols) vapply(cols, function(cl) sum(rs[[cl]]) / sum(rs$holes) * 18, 0)
+
+  output$sg_headline <- renderUI({
+    rs <- sg_rounds()
+    per_round <- per_18(rs, CATEGORIES)
+    worst <- names(which.min(per_round)); best <- names(which.max(per_round))
+    total <- per_18(rs, "Total")[[1]]
+    full <- rs[rs$holes == 18, ]
+    avg <- if (nrow(full) > 0) sprintf(", average 18-hole score %.1f", mean(full$score)) else ""
+    HTML(sprintf(
+      "<p style='font-size:16px'>Over <b>%d round%s</b> (%d holes%s), compared with a %s you %s <b>%.1f strokes per 18 holes</b>.<br>Biggest strength: <b>%s</b> (%+.1f). Biggest weakness: <b>%s</b> (%+.1f).</p>",
+      nrow(rs), if (nrow(rs) == 1) "" else "s", sum(rs$holes), avg, tolower(input$sg_bench),
+      if (total >= 0) "gain" else "lose", abs(total),
+      best, per_round[[best]], worst, per_round[[worst]]))
+  })
+
+  output$sg_bar <- renderPlot({
+    rs <- sg_rounds()
+    d <- data.frame(category = factor(CATEGORIES, levels = rev(CATEGORIES)),
+                    sg = per_18(rs, CATEGORIES))
+    ggplot(d, aes(sg, category, fill = sg >= 0)) +
+      geom_col(width = 0.6) +
+      geom_vline(xintercept = 0, colour = "grey30") +
+      geom_text(aes(label = sprintf("%+.1f", sg), hjust = ifelse(sg >= 0, -0.15, 1.15)), size = 4.5) +
+      scale_fill_manual(values = c(`TRUE` = "#2e7d32", `FALSE` = "#c62828"), guide = "none") +
+      scale_x_continuous(expand = expansion(mult = 0.3)) +
+      labs(x = "Strokes gained per 18 holes", y = NULL, title = "Where you gain and lose") +
+      theme_minimal(base_size = 13)
+  })
+
+  output$sg_trend <- renderPlot({
+    rs <- sg_rounds()
+    long <- do.call(rbind, lapply(c(CATEGORIES, "Total"), function(cat)
+      data.frame(date = rs$date, category = cat, sg = rs[[cat]])))
+    long$category <- factor(long$category, levels = c("Total", CATEGORIES))
+    ggplot(long, aes(date, sg, colour = category, linewidth = category == "Total")) +
+      geom_hline(yintercept = 0, colour = "grey50") +
+      geom_line() + geom_point(size = 2) +
+      scale_linewidth_manual(values = c(`TRUE` = 1.6, `FALSE` = 0.7), guide = "none") +
+      scale_colour_manual(values = c(Total = "black", `Off the tee` = "#f9a825", Approach = "#0288d1",
+                                     `Around the green` = "#8e24aa", Putting = "#d81b60"), name = NULL) +
+      labs(x = NULL, y = "Strokes gained", title = "Round by round") +
+      theme_minimal(base_size = 13) + theme(legend.position = "bottom") +
+      guides(colour = guide_legend(nrow = 2))
+  })
+
+  output$sg_rounds <- renderTable({
+    rs <- sg_rounds()
+    out <- data.frame(Date = format(rs$date, "%b %d, %Y"), Course = rs$course, Holes = rs$holes,
+                      Score = rs$score, `To par` = sprintf("%+d", rs$score - rs$par), check.names = FALSE)
+    for (cat in c(CATEGORIES, "Total")) out[[cat]] <- sprintf("%+.2f", rs[[cat]])
+    out[order(rs$date, decreasing = TRUE), ]
+  })
+
+  output$sg_bands <- renderTable({
+    s <- sg_shots()
+    band <- ifelse(s$category == "Putting",
+                   as.character(cut(s$distance, c(0, 3, 6, 10, 20, 40, Inf),
+                                    labels = c("0-3 ft", "3-6 ft", "6-10 ft", "10-20 ft", "20-40 ft", "40+ ft"))),
+            ifelse(s$category == "Approach",
+                   as.character(cut(s$distance, c(30, 100, 150, 200, Inf),
+                                    labels = c("30-100 yds", "100-150 yds", "150-200 yds", "200+ yds"))),
+            ifelse(s$category == "Around the green",
+                   ifelse(s$lie == "sand", "Bunker shots", "Chips and pitches"), "Tee shots")))
+    s$band <- band
+    out <- do.call(rbind, lapply(split(s, paste(s$category, s$band)), function(d) data.frame(
+      Category = d$category[1], Shot = d$band[1],
+      Shots = nrow(d), `Avg strokes gained` = sprintf("%+.2f", mean(d$strokes_gained)),
+      check.names = FALSE)))
+    band_order <- c("Tee shots", "30-100 yds", "100-150 yds", "150-200 yds", "200+ yds",
+                    "Chips and pitches", "Bunker shots",
+                    "0-3 ft", "3-6 ft", "6-10 ft", "10-20 ft", "20-40 ft", "40+ ft")
+    out[order(match(out$Shot, band_order)), ]
+  })
+
+  output$sg_worst <- renderTable({
+    s <- sg_shots()
+    key <- paste(s$round_id, s$hole)
+    next_desc <- c(describe_shot(s$lie[-1], s$distance[-1]), "")
+    last <- c(key[-1] != key[-length(key)], TRUE)
+    s$result <- ifelse(last, "Holed", next_desc)
+    w <- head(s[order(s$strokes_gained), ], 10)
+    data.frame(Date = format(w$date, "%b %d"), Hole = w$hole, Shot = w$shot,
+               From = describe_shot(w$lie, w$distance),
+               `Finished` = paste0(w$result, ifelse(w$penalty > 0, sprintf(" (+%d penalty)", w$penalty), "")),
+               `Strokes gained` = sprintf("%+.2f", w$strokes_gained), check.names = FALSE)
   })
 }
 
